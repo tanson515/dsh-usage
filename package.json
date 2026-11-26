@@ -1,0 +1,49 @@
+{
+  "name": "dsh-go-quota",
+  "version": "1.0.0",
+  "description": "Settings → Usage panel for DeepSeek Harness: OpenCode Go plan quota (rolling 5-hour / weekly / monthly), local token totals, cache hit rate, per-model usage and estimated cost, plus a one-click Go model list refresh, with multi-account key following.",
+  "type": "module",
+  "license": "MIT",
+  "author": "tanson515",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tanson515/dsh-usage.git"
+  },
+  "homepage": "https://github.com/tanson515/dsh-usage#readme",
+  "bugs": {
+    "url": "https://github.com/tanson515/dsh-usage/issues"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "dsh",
+    "deepseek-harness",
+    "opencode",
+    "opencode-go",
+    "usage",
+    "quota",
+    "billing"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-settings"]
+    }
+  }
+}

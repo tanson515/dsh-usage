@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Usage",
+    "description": "Shows OpenCode Go plan quota (rolling 5-hour, weekly, monthly), local token totals, cache hit rate, per-model usage and estimated cost, plus a one-click Go model list refresh that follows newly added or removed models. Follows the active API key automatically."
+  }
+}
