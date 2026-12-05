@@ -7,6 +7,8 @@ OpenCode Go 套餐用量面板，DeepSeek Harness（DSH）插件。在 **设置 
 - **模型用量与费用**：按模型聚合的请求数、token 和按官方单价估算的费用；
 - **全部模型额度消耗**：每个模型的月额度、本周期已用、消耗占比；
 - **一键刷新 Go 模型清单**：从官方 `/inference/go/v1/models` 拉取最新目录，经 Config Editor 热更新 `llm-pi-ai` 的 `opencode-go` provider，模型增减免手改配置；
+- **已下架模型不丢账**：本周期用过、但已从上游目录下架的模型会保留在额度卡里（标「已下架」），新计费周期开始后自动清退；
+- **口径对账**：token 卡给出「本周期明细 / 周期外·未计入 / 全部历史」三档，保证 明细 + 周期外 = 全部；
 - **多账号跟随**：每轮读取 `.credentials.yaml` 里的 `OPENCODE_GO_API_KEY`，换 key 不用重启。
 
 数据优先走本机会话缓存（`$DSH_HOME/storages/session_projcache` 与会话日志），官方额度接口最多缓存 30 秒；panel 只做只读展示，不上传任何数据。
@@ -38,6 +40,14 @@ dsh plugin add github:tanson515/dsh-usage
 - 模型目录：`GET https://opencode.ai/inference/go/v1/models`；
 - 本地统计来源：`$DSH_HOME/storages/session_projcache/sessions/*.json` 与会话日志（zstd）；
 - 费用按 Go 官方单价估算，不含时段倍率；仅供参考，以官方账单为准。
+- 「全部模型额度消耗」只列 chat 类型模型；decision / embedding 路由不进入可选列表，也不占用额度卡；
+- 已下架模型的用量只统计本计费周期内的请求，新周期开始后自动清退，不跨周期保留；
+- 订阅周期以官方 `monthly.resetsAt` 倒推一个月；官方额度接口不可用时，按本地自然月兜底并在页面标注。
+
+## 更新记录
+
+- **1.1.0**：修复「刷新模型清单」报 `maxTokens expected number >= 1 but got 0`（上游目录混入 decision / embedding 模型，过滤非 chat 与非正 limit）；额度卡保留本周期已下架模型并标记「已下架」，新周期自动清退；token 卡新增「本周期明细 / 周期外 / 全部历史」恒等对账；官方额度接口不可用时按本地自然月兜底周期。
+- **1.0.0**：首个版本。
 
 ## 开发
 

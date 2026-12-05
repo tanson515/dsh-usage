@@ -496,6 +496,7 @@ async function fetchCatalog(key) {
       byId.set(model.id, {
         id: model.id,
         name: typeof model.name === 'string' ? model.name : model.id,
+        type: typeof model.type === 'string' ? model.type : null,
         context: model.limit?.context ?? null,
         maxTokens: model.limit?.output ?? null,
         inputPrice: model.cost?.text?.input?.price ?? null,
@@ -567,6 +568,17 @@ function subscriptionPeriodStart(quota) {
 }
 
 /**
+ * Fallback period start when the official quota endpoint is unavailable: the
+ * first instant of the current local month. Retired models must still age out
+ * at a period boundary, otherwise a quota outage would resurrect all history.
+ * @returns epoch milliseconds of the local month start.
+ */
+function localMonthStart(nowMs = Date.now()) {
+  const d = new Date(nowMs)
+  return new Date(d.getFullYear(), d.getMonth(), 1).getTime()
+}
+
+/**
  * Build the per-model usage block: scan logs, price rows, sort by cost, and
  * list every catalog model with its monthly allowance and consumed share.
  * @param key - bearer token, or null.
@@ -609,23 +621,47 @@ async function buildModelUsage(key, periodStart) {
   const goRows = rows.filter((row) => row.cost !== null)
   const otherRows = rows.filter((row) => row.cost === null)
   const usedCostByModel = new Map(goRows.map((row) => [row.model, row.cost]))
-  const allModels = [...catalog.byId.values()]
+  const catalogRows = [...catalog.byId.values()]
+    // The allowance card mirrors the chat picker: decision/embedding routes are
+    // never selectable for a conversation, so they would only add noise.
+    .filter((price) => price.type === null || price.type === 'chat')
     .map((price) => {
-      const usedCost = usedCostByModel.get(price.id) ?? 0
-      const limit = price.monthlyLimit
-      return {
-        id: price.id,
-        name: price.name,
-        monthlyLimit: limit,
-        usedCost,
-        usedPercent: typeof limit === 'number' && limit > 0 ? (usedCost / limit) * 100 : null,
-        free: limit === null,
-      }
-    })
-    .sort((left, right) => {
-      if (left.free !== right.free) return left.free ? 1 : -1
-      return (right.usedPercent ?? -1) - (left.usedPercent ?? -1)
-    })
+    const usedCost = usedCostByModel.get(price.id) ?? 0
+    const limit = price.monthlyLimit
+    return {
+      id: price.id,
+      name: price.name,
+      monthlyLimit: limit,
+      usedCost,
+      usedPercent: typeof limit === 'number' && limit > 0 ? (usedCost / limit) * 100 : null,
+      free: limit === null,
+      retired: false,
+    }
+  })
+  // Models used in this period that the upstream catalog no longer lists must
+  // stay in the breakdown. Dropping them made the per-model bill disagree with
+  // the period total, so they are appended with no monthly limit and no price.
+  const listed = new Set(catalogRows.map((row) => row.id))
+  const retiredRows = usage.rows
+    .filter((row) => !listed.has(row.model))
+    .map((row) => ({
+      // Include the provider: the same model id can be served by several routes
+      // (e.g. deepseek-flash via both the account and the official API route).
+      id: `${row.provider}|${row.model}`,
+      name: `${row.model} (${row.provider})`,
+      monthlyLimit: null,
+      usedCost: null,
+      usedPercent: null,
+      free: false,
+      retired: true,
+      requests: row.requests,
+      usedTokens: row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheWriteTokens,
+    }))
+  const allModels = [...catalogRows, ...retiredRows].sort((left, right) => {
+    if (left.retired !== right.retired) return left.retired ? 1 : -1
+    if (left.free !== right.free) return left.free ? 1 : -1
+    return (right.usedPercent ?? -1) - (left.usedPercent ?? -1)
+  })
   const value = {
     ok: true,
     error: null,
@@ -673,7 +709,11 @@ async function buildState(key, keyReason, keyMessage, fingerprint) {
   }))
 
   const [quota, tokens] = await Promise.all([quotaPromise, tokensPromise])
-  const periodStart = subscriptionPeriodStart(quota)
+  const officialPeriodStart = subscriptionPeriodStart(quota)
+  const periodEstimated = officialPeriodStart === null
+  // Never leave the period unbounded: with no official boundary the local
+  // month is used so retired models still clear at the next period.
+  const periodStart = periodEstimated ? localMonthStart() : officialPeriodStart
   const models = await buildModelUsage(key, periodStart).catch((error) => ({
     ok: false,
     error: 'models-failed',
@@ -689,11 +729,31 @@ async function buildState(key, keyReason, keyMessage, fingerprint) {
     catalogError: null,
     at: Date.now(),
   }))
+  // Reconcile the two independent sources: `tokens` is the all-history sum of
+  // per-session counters, while `models` covers only requests inside the billing
+  // period that resolve to a known model. Expose the split so the panel can show
+  // why the figures differ instead of making them look like a bug.
+  const detail = zeroTotals()
+  if (models?.ok === true) {
+    for (const row of [...(models.rows ?? []), ...(models.otherRows ?? [])]) {
+      detail.uncachedInputTokens += row.inputTokens ?? 0
+      detail.outputTokens += row.outputTokens ?? 0
+      detail.cacheReadTokens += row.cacheReadTokens ?? 0
+      detail.cacheWriteTokens += row.cacheWriteTokens ?? 0
+    }
+  }
+  const beyondPeriod = zeroTotals()
+  for (const tokenKey of TOKEN_KEYS) {
+    beyondPeriod[tokenKey] = Math.max(0, (tokens.totals?.[tokenKey] ?? 0) - detail[tokenKey])
+  }
+  tokens.detail = detail
+  tokens.beyondPeriod = beyondPeriod
+
   const value = {
     quota,
     tokens,
     models,
-    period: { start: periodStart, resetsAt: quota?.monthly?.resetsAt ?? null },
+    period: { start: periodStart, resetsAt: quota?.monthly?.resetsAt ?? null, estimated: periodEstimated },
     account: { fingerprint, keyPresent: key !== null },
     generatedAt: Date.now(),
   }
@@ -746,9 +806,15 @@ async function fetchGoModels(key) {
   const models = []
   for (const model of body?.data ?? []) {
     if (typeof model?.id !== 'string') continue
-    const entry = { id: model.id, name: typeof model.name === 'string' ? model.name : model.id }
-    if (typeof model.limit?.context === 'number') entry.contextWindow = model.limit.context
-    if (typeof model.limit?.output === 'number') entry.maxTokens = model.limit.output
+    // The Go catalog also lists decision/embedding models. They are not
+    // chat-completions routes, so a picker entry would only fail at runtime;
+    // their `limit.output` is 0 or absent, which the config schema rejects.
+    if (typeof model.type === 'string' && model.type !== 'chat') continue
+    const contextWindow = typeof model.limit?.context === 'number' && model.limit.context > 0 ? model.limit.context : null
+    const maxTokens = typeof model.limit?.output === 'number' && model.limit.output > 0 ? model.limit.output : null
+    if (contextWindow === null) continue
+    const entry = { id: model.id, name: typeof model.name === 'string' ? model.name : model.id, contextWindow }
+    if (maxTokens !== null) entry.maxTokens = maxTokens
     models.push(entry)
   }
   if (models.length === 0) throw new HttpError(502, 'catalog-empty', 'the Go catalog returned no models')

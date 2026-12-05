@@ -88,8 +88,15 @@ window.__ModuleLoader__.load({
       usedCol: '本周期已用',
       shareCol: '消耗占比',
       freeLabel: '免费',
+      retiredLabel: '已下架',
       periodLabel: '本计费周期自',
       noPeriod: '订阅周期未知（官方额度接口不可用）',
+      inPeriodScope: '本周期明细',
+      outPeriodScope: '周期外/未计入明细',
+      allScope: '全部历史',
+      scopeNote: '“全部历史”是本机所有会话的累计值；模型表只统计本计费周期内、且能归到具体模型的请求，所以两者本来就不相等，差额即周期外/未计入部分。',
+      retiredNote: '已下架模型只统计本计费周期内的请求；新一轮计费周期开始后，这些记录会自动清退，不跨周期保留。',
+      periodEstimatedLabel: '（官方接口不可用，按本地自然月估算）',
     }
 
     const en = {
@@ -156,8 +163,15 @@ window.__ModuleLoader__.load({
       usedCol: 'Used this period',
       shareCol: 'Consumed',
       freeLabel: 'Free',
+      retiredLabel: 'retired',
       periodLabel: 'Billing period since',
       noPeriod: 'Subscription period unknown (official quota endpoint unavailable)',
+      inPeriodScope: 'In this period',
+      outPeriodScope: 'Outside period / not itemized',
+      allScope: 'All history',
+      scopeNote: '"All history" sums every session on this machine; the model table counts only requests inside the current billing period that resolve to a known model, so the two totals differ by the out-of-period remainder.',
+      retiredNote: 'Retired models show this period only. Once the next billing period starts those rows clear automatically and are not carried forward.',
+      periodEstimatedLabel: ' (official endpoint unavailable; estimated from the local month)',
     }
 
     const compactNumber = new Intl.NumberFormat(undefined, {
@@ -170,6 +184,13 @@ window.__ModuleLoader__.load({
     function formatTokens(value) {
       if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
       return value >= 10_000 ? compactNumber.format(value) : exactNumber.format(value)
+    }
+
+    /** Sum the four token counters of one block into a single comparable figure. */
+    function sumTokens(block) {
+      if (block === null || typeof block !== 'object') return 0
+      return (block.uncachedInputTokens ?? 0) + (block.outputTokens ?? 0)
+        + (block.cacheReadTokens ?? 0) + (block.cacheWriteTokens ?? 0)
     }
 
     /** Exact count for tooltips and accessibility. */
@@ -362,10 +383,12 @@ window.__ModuleLoader__.load({
     function AllModelRow(props) {
       const { model, t } = props
       const percent = typeof model.usedPercent === 'number' ? model.usedPercent : null
+      const retired = model.retired === true
       return h('div', { className: 'dsh-usage-tr dsh-usage-tr-allowance dsh-usage-td' },
-        h('span', { title: model.id }, model.name ?? model.id),
-        h('span', null, model.free === true ? t('freeLabel') : `$${formatCost(model.monthlyLimit)}`),
-        h('span', null, `$${formatCost(model.usedCost)}`),
+        h('span', { title: retired ? `${model.id} · ${t('retiredLabel')}` : model.id },
+          retired ? `${model.name ?? model.id} · ${t('retiredLabel')}` : (model.name ?? model.id)),
+        h('span', null, retired ? '—' : (model.free === true ? t('freeLabel') : `$${formatCost(model.monthlyLimit)}`)),
+        h('span', null, typeof model.usedCost === 'number' ? `$${formatCost(model.usedCost)}` : '—'),
         h('span', null, percent === null ? '—' : `${percent.toFixed(2)}%`),
         h('span', { className: 'dsh-usage-trackWrap' },
           h('div', { className: 'dsh-usage-track', style: { flex: '1 1 auto' } },
@@ -530,12 +553,24 @@ window.__ModuleLoader__.load({
         ),
       )
 
+      // Billing period label, shared by the model card and the allowance card.
+      const period = payload?.period ?? null
+      const periodLabel = (() => {
+        if (period === null || typeof period.start !== 'number') return null
+        try {
+          return new Intl.DateTimeFormat(language, { year: 'numeric', month: 'short', day: 'numeric' }).format(new Date(period.start))
+        } catch {
+          return new Date(period.start).toISOString().slice(0, 10)
+        }
+      })()
+
       // Model usage/cost card.
       const models = payload?.models ?? null
       const modelBody = []
       if (models !== null && models.ok === true) {
         const rows = Array.isArray(models.rows) ? models.rows : []
-        if (rows.length === 0) {
+        const otherRows = Array.isArray(models.otherRows) ? models.otherRows : []
+        if (rows.length === 0 && otherRows.length === 0) {
           modelBody.push(h('div', { className: 'dsh-usage-cardMeta', key: 'empty' }, t('noModels')))
         } else {
           modelBody.push(
@@ -549,10 +584,12 @@ window.__ModuleLoader__.load({
                 h('span', null, t('costCol')),
               ),
               ...rows.map((row) => h(ModelRow, { key: `${row.provider}|${row.model}`, row })),
+              // Catalog-less models stay listed: their tokens are real even when
+              // no current price exists, and hiding them breaks the bill.
+              ...otherRows.map((row) => h(ModelRow, { key: `other|${row.provider}|${row.model}`, row })),
             ),
           )
         }
-        const otherRows = Array.isArray(models.otherRows) ? models.otherRows : []
         if (otherRows.length > 0) {
           const otherTokens = otherRows.reduce(
             (sum, row) => sum + (row.inputTokens ?? 0) + (row.outputTokens ?? 0) + (row.cacheReadTokens ?? 0),
@@ -563,6 +600,10 @@ window.__ModuleLoader__.load({
         }
         modelBody.push(h('div', { className: 'dsh-usage-cardMeta', key: 'meta' },
           `${t('totalCostLabel')}: $${formatCost(models.totalCost)} · ${t('modelPriceNote')}`))
+        if (periodLabel !== null) {
+          modelBody.push(h('div', { className: 'dsh-usage-cardMeta', key: 'period' },
+            `${t('periodLabel')} ${periodLabel}`))
+        }
       } else {
         modelBody.push(h('div', { className: 'dsh-usage-error', key: 'unavailable' },
           models?.message ?? t('unavailable')))
@@ -576,15 +617,6 @@ window.__ModuleLoader__.load({
 
       // All-model allowance card.
       const allModels = Array.isArray(models?.allModels) ? models.allModels : []
-      const period = payload?.period ?? null
-      const periodLabel = (() => {
-        if (period === null || typeof period.start !== 'number') return null
-        try {
-          return new Intl.DateTimeFormat(language, { year: 'numeric', month: 'short', day: 'numeric' }).format(new Date(period.start))
-        } catch {
-          return new Date(period.start).toISOString().slice(0, 10)
-        }
-      })()
       const allowanceBody = []
       if (allModels.length === 0) {
         allowanceBody.push(h('div', { className: 'dsh-usage-cardMeta', key: 'empty' }, t('noModels')))
@@ -604,7 +636,10 @@ window.__ModuleLoader__.load({
         allowanceBody.push(h('div', { className: 'dsh-usage-cardMeta', key: 'period' },
           periodLabel === null
             ? t('noPeriod')
-            : `${t('periodLabel')} ${periodLabel} · ${t('modelPriceNote')}`))
+            : `${t('periodLabel')} ${periodLabel}${period.estimated === true ? t('periodEstimatedLabel') : ''} · ${t('modelPriceNote')}`))
+        if (allModels.some((model) => model.retired === true)) {
+          allowanceBody.push(h('div', { className: 'dsh-usage-cardMeta', key: 'retiredNote' }, t('retiredNote')))
+        }
       }
       children.push(
         h('section', { className: 'dsh-usage-card', key: 'all-models' },
@@ -642,6 +677,15 @@ window.__ModuleLoader__.load({
           ),
           h('div', { className: 'dsh-usage-cardMeta', key: 'meta' },
             `${t('sessions')}: ${typeof tokens.sessions === 'number' ? tokens.sessions : 0}`),
+          ...(tokens.detail !== undefined && tokens.beyondPeriod !== undefined
+            ? [
+                h('div', { className: 'dsh-usage-cardMeta', key: 'scope' },
+                  `${t('inPeriodScope')}: ${formatTokens(sumTokens(tokens.detail))}`
+                  + ` · ${t('outPeriodScope')}: ${formatTokens(sumTokens(tokens.beyondPeriod))}`
+                  + ` · ${t('allScope')}: ${formatTokens(sumTokens(tokens.totals))}`),
+                h('div', { className: 'dsh-usage-cardMeta', key: 'scopeNote' }, t('scopeNote')),
+              ]
+            : []),
         )
       } else {
         tokenBody.push(h('div', { className: 'dsh-usage-error', key: 'unavailable' }, tokens?.message ?? t('unavailable')))
@@ -704,7 +748,7 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         ctx.effect(
           () => ctx.locale.register(NS, { zh, en }),
-          'dsh-go-quota: copy dictionaries',
+          'dsh-usage: copy dictionaries',
         )
         const t = ctx.locale.bind(NS)
         // The active locale id drives date/number formatting in the panel.
@@ -722,7 +766,7 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('settings.section', () =>
           ctx.slots.register({
             name: 'settings.section',
-            id: 'dsh-go-quota',
+            id: 'dsh-usage',
             order: 90,
             label: () => t('nav'),
             inject: () => ({ t, language }),
