@@ -1,7 +1,7 @@
 {
   "name": "dsh-go-quota",
-  "version": "1.1.0",
-  "description": "Settings → Usage panel for DeepSeek Harness: OpenCode Go plan quota (rolling 5-hour / weekly / monthly), local token totals, cache hit rate, per-model usage and estimated cost, plus a one-click Go model list refresh, with multi-account key following.",
+  "version": "1.2.0",
+  "description": "Settings → Usage panel for DeepSeek Harness: OpenCode Go plan quota (rolling 5-hour / weekly / monthly), multi-account switching with per-account quota and model usage, local token totals, cache hit rate, per-model usage and estimated cost, and one-click Go model list refresh that stays compatible with DSH 0.3.",
   "type": "module",
   "license": "MIT",
   "author": "tanson515",
@@ -34,7 +34,8 @@
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",
-    "icon.svg"
+    "icon.svg",
+    "CHANGELOG.md"
   ],
   "dsh": {
     "bundle": {

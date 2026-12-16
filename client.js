@@ -60,7 +60,7 @@ window.__ModuleLoader__.load({
       cacheReadCol: '缓存读',
       hitRateCol: '命中率',
       noDays: '还没有已落盘的会话记录',
-      accountTitle: '当前账号',
+      accountTitle: '账号',
       fingerprint: 'Key 指纹',
       accountAbsent: '无可用 key',
       accountPresent: 'key 已读取',
@@ -83,6 +83,8 @@ window.__ModuleLoader__.load({
       modelsAdded: '新增',
       modelsRemoved: '移除',
       modelsFailed: '刷新模型清单失败',
+      modelsExtraNote: '不在当前 DSH 内置目录中的新模型已放入独立路由：',
+      modelsSkipped: '已跳过',
       allModelsTitle: '全部模型额度消耗',
       limitCol: '月额度',
       usedCol: '本周期已用',
@@ -97,6 +99,11 @@ window.__ModuleLoader__.load({
       scopeNote: '“全部历史”是本机所有会话的累计值；模型表只统计本计费周期内、且能归到具体模型的请求，所以两者本来就不相等，差额即周期外/未计入部分。',
       retiredNote: '已下架模型只统计本计费周期内的请求；新一轮计费周期开始后，这些记录会自动清退，不跨周期保留。',
       periodEstimatedLabel: '（官方接口不可用，按本地自然月估算）',
+      accountsTitle: '账号',
+      accountSwitchHint: '切换账号可分别查看各套餐额度与模型用量；本地 token 统计为全部账号合计。',
+      tokensAllAccounts: '全部账号合计',
+      modelsThisAccount: '本账号',
+      noAccounts: '没有在 .credentials.yaml 里找到 OpenCode Go 的 key',
     }
 
     const en = {
@@ -135,7 +142,7 @@ window.__ModuleLoader__.load({
       cacheReadCol: 'Cache read',
       hitRateCol: 'Hit rate',
       noDays: 'No session records on disk yet',
-      accountTitle: 'Current account',
+      accountTitle: 'Accounts',
       fingerprint: 'Key fingerprint',
       accountAbsent: 'No usable key',
       accountPresent: 'Key loaded',
@@ -158,6 +165,8 @@ window.__ModuleLoader__.load({
       modelsAdded: 'Added',
       modelsRemoved: 'Removed',
       modelsFailed: 'Model list refresh failed',
+      modelsExtraNote: 'New models outside the installed DSH catalog were added on separate routes:',
+      modelsSkipped: 'Skipped',
       allModelsTitle: 'Allowance used by model',
       limitCol: 'Monthly limit',
       usedCol: 'Used this period',
@@ -172,6 +181,11 @@ window.__ModuleLoader__.load({
       scopeNote: '"All history" sums every session on this machine; the model table counts only requests inside the current billing period that resolve to a known model, so the two totals differ by the out-of-period remainder.',
       retiredNote: 'Retired models show this period only. Once the next billing period starts those rows clear automatically and are not carried forward.',
       periodEstimatedLabel: ' (official endpoint unavailable; estimated from the local month)',
+      accountsTitle: 'Accounts',
+      accountSwitchHint: 'Switch accounts to see each plan\'s own quota and model usage; local token totals cover every account.',
+      tokensAllAccounts: 'all accounts',
+      modelsThisAccount: 'this account',
+      noAccounts: 'No OpenCode Go key found in .credentials.yaml',
     }
 
     const compactNumber = new Intl.NumberFormat(undefined, {
@@ -288,6 +302,12 @@ window.__ModuleLoader__.load({
 .dsh-usage-btn:hover:not(:disabled) { background: var(--dsw-alias-button-primary-hover); }
 .dsh-usage-btn:disabled { cursor: default; opacity: 0.6; }
 .dsh-usage-actions { display: flex; flex: none; gap: 8px; }
+.dsh-usage-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.dsh-usage-tab { cursor: pointer; border-radius: 7px; border: 1px solid var(--dsw-alias-border-l3); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font-size: 12px; padding: 5px 12px; font-family: inherit; }
+.dsh-usage-tab:hover { color: var(--dsw-alias-label-primary); }
+.dsh-usage-tab.dsh-usage-tabActive { border-color: var(--dsw-alias-button-primary-fill); background: var(--dsw-alias-button-primary-fill); color: var(--dsw-alias-label-primary-foreground); }
+.dsh-usage-tab.dsh-usage-tabActive:hover { color: var(--dsw-alias-label-primary-foreground); }
+.dsh-usage-tab:disabled { cursor: default; opacity: 0.6; }
 .dsh-usage-card { border: 1px solid var(--dsw-alias-settings-card-stroke); background: var(--dsw-alias-settings-card-fill); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
 .dsh-usage-cardTitle { font-size: 13px; font-weight: 600; color: var(--dsw-alias-label-primary); }
 .dsh-usage-cardMeta { font-size: 11.5px; color: var(--dsw-alias-label-tertiary); }
@@ -407,6 +427,12 @@ window.__ModuleLoader__.load({
     }
 
     /** The Settings → Usage panel. */
+    /** Display name of one account: the primary plan, or its numbered sibling. */
+    function accountLabel(account) {
+      const numbered = /^go-(\d+)$/.exec(account?.id ?? '')
+      return numbered === null ? 'OpenCode Go' : `OpenCode Go (${numbered[1]})`
+    }
+
     function UsagePanel(props) {
       const t = typeof props.t === 'function' ? props.t : (key) => key
       const language = typeof props.language === 'function' ? props.language() : undefined
@@ -416,6 +442,7 @@ window.__ModuleLoader__.load({
       const [refreshing, setRefreshing] = React.useState(false)
       const [modelsRefreshing, setModelsRefreshing] = React.useState(false)
       const [modelsResult, setModelsResult] = React.useState(null)
+      const [accountId, setAccountId] = React.useState(null)
 
       const load = React.useCallback(async (manual) => {
         if (manual) setRefreshing(true)
@@ -466,6 +493,8 @@ window.__ModuleLoader__.load({
               added: Array.isArray(body.added) ? body.added : [],
               removed: Array.isArray(body.removed) ? body.removed : [],
               total: typeof body.total === 'number' ? body.total : 0,
+              extras: Array.isArray(body.extras) ? body.extras : [],
+              skipped: Array.isArray(body.skipped) ? body.skipped : [],
             })
             // Give the Config Editor's reload a moment, then re-read the state.
             window.setTimeout(() => void load(true), 1500)
@@ -477,9 +506,13 @@ window.__ModuleLoader__.load({
         }
       }, [load])
 
-      const quota = payload?.quota ?? null
+      const accounts = Array.isArray(payload?.accounts) ? payload.accounts : []
+      const activeAccount = accounts.find((item) => item.id === accountId)
+        ?? (accounts.length > 0 ? accounts[0] : null)
+      // The top-level quota is the primary account's; selecting another account
+      // swaps in that account's own window set.
+      const quota = activeAccount === null ? (payload?.quota ?? null) : activeAccount.quota
       const tokens = payload?.tokens ?? null
-      const account = payload?.account ?? null
 
       const children = [h(Styles, { key: 'styles' })]
 
@@ -507,12 +540,41 @@ window.__ModuleLoader__.load({
         ),
       )
 
+      if (accounts.length > 0) {
+        children.push(
+          h('div', { className: 'dsh-usage-tabs', key: 'accounts' },
+            ...accounts.map((item) => h('button', {
+              type: 'button',
+              key: item.id,
+              title: item.ref,
+              className: `dsh-usage-tab${activeAccount !== null && activeAccount.id === item.id ? ' dsh-usage-tabActive' : ''}`,
+              onClick: () => setAccountId(item.id),
+            }, accountLabel(item))),
+          ),
+          h('div', { className: 'dsh-usage-cardMeta', key: 'accounts-hint' }, t('accountSwitchHint')),
+        )
+      }
+
       if (modelsResult !== null) {
         if (modelsResult.ok) {
           children.push(
             h('div', { className: 'dsh-usage-note', key: 'models-result' },
               `${t('modelsUpdated')}: ${t('modelsAdded')} +${modelsResult.added.length}, ${t('modelsRemoved')} -${modelsResult.removed.length}, ${modelsResult.total}`),
           )
+          const extras = Array.isArray(modelsResult.extras) ? modelsResult.extras : []
+          if (extras.length > 0) {
+            children.push(
+              h('div', { className: 'dsh-usage-note', key: 'models-extra' },
+                `${t('modelsExtraNote')} ${extras.map((route) => `${route.displayName ?? route.id} → ${route.models.join(', ')}`).join('; ')}`),
+            )
+          }
+          const skipped = Array.isArray(modelsResult.skipped) ? modelsResult.skipped : []
+          if (skipped.length > 0) {
+            children.push(
+              h('div', { className: 'dsh-usage-note', key: 'models-skipped' },
+                `${t('modelsSkipped')}: ${skipped.map((item) => `${item.id} (${item.reason})`).join(', ')}`),
+            )
+          }
         } else {
           children.push(
             h('div', { className: 'dsh-usage-error', key: 'models-result' },
@@ -564,8 +626,13 @@ window.__ModuleLoader__.load({
         }
       })()
 
-      // Model usage/cost card.
-      const models = payload?.models ?? null
+      // Model usage/cost card, narrowed to the selected account. A plan can
+      // cover several per-protocol routes, so the host merges them per account.
+      const modelsRoot = payload?.models ?? null
+      const accountModels = activeAccount === null ? undefined : modelsRoot?.byAccount?.[activeAccount.id]
+      const models = accountModels === undefined || modelsRoot === null
+        ? modelsRoot
+        : { ...modelsRoot, ...accountModels }
       const modelBody = []
       if (models !== null && models.ok === true) {
         const rows = Array.isArray(models.rows) ? models.rows : []
@@ -610,7 +677,8 @@ window.__ModuleLoader__.load({
       }
       children.push(
         h('section', { className: 'dsh-usage-card', key: 'models' },
-          h('div', { className: 'dsh-usage-cardTitle' }, t('modelsTitle')),
+          h('div', { className: 'dsh-usage-cardTitle' },
+            activeAccount === null ? t('modelsTitle') : `${t('modelsTitle')} · ${t('modelsThisAccount')}`),
           ...modelBody,
         ),
       )
@@ -692,7 +760,7 @@ window.__ModuleLoader__.load({
       }
       children.push(
         h('section', { className: 'dsh-usage-card', key: 'tokens' },
-          h('div', { className: 'dsh-usage-cardTitle' }, t('tokensTitle')),
+          h('div', { className: 'dsh-usage-cardTitle' }, `${t('tokensTitle')} · ${t('tokensAllAccounts')}`),
           ...tokenBody,
         ),
       )
@@ -721,16 +789,22 @@ window.__ModuleLoader__.load({
         ),
       )
 
-      // Account card.
+      // Account card: every discovered key, with the selected one marked.
+      const accountRows = accounts.length === 0
+        ? [h('div', { className: 'dsh-usage-account', key: 'none' },
+            h('span', { className: 'dsh-usage-mono' }, t('noAccounts')),
+          )]
+        : accounts.map((item) => h('div', { className: 'dsh-usage-account', key: item.id },
+            h('span', { className: 'dsh-usage-mono' },
+              `${accountLabel(item)} · ${typeof item.fingerprint === 'string' ? item.fingerprint : t('accountAbsent')}`),
+            h('span', { className: 'dsh-usage-badge' },
+              (Array.isArray(item.providers) ? item.providers.join(' / ') : String(item.provider ?? ''))
+                + (activeAccount !== null && activeAccount.id === item.id ? ` · ${t('accountPresent')}` : '')),
+          ))
       children.push(
         h('section', { className: 'dsh-usage-card', key: 'account' },
           h('div', { className: 'dsh-usage-cardTitle' }, t('accountTitle')),
-          h('div', { className: 'dsh-usage-account' },
-            h('span', { className: 'dsh-usage-mono' },
-              account !== null && typeof account.fingerprint === 'string' ? account.fingerprint : t('accountAbsent')),
-            h('span', { className: 'dsh-usage-badge' },
-              account !== null && account.keyPresent === true ? t('accountPresent') : t('accountAbsent')),
-          ),
+          ...accountRows,
           h('div', { className: 'dsh-usage-badge' },
             `${t('updatedAt')}: ${formatTime(payload.generatedAt, language)}`),
         ),

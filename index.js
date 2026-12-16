@@ -50,11 +50,32 @@ const ZEN_CATALOG_URL = 'https://opencode.ai/zen/v1/models'
 /** Loader entry carrying the pi-ai multi-provider config. */
 const LLM_ENTRY_ID = 'llm-pi-ai'
 
+/** Settings namespace under which the pi-ai adapter registers model discovery. */
+const PI_AI_SETTINGS_NAMESPACE = 'llm-pi-ai'
+
 /** Provider id of the auto-managed full Go catalog. */
 const GO_PROVIDER_ID = 'opencode-go'
 
 /** Provider id of the shim-backed Zen free list, when present. */
 const ZEN_PROVIDER_ID = 'opencode-zen-free'
+
+/** Official Go catalog protocol key -> Harness pi-ai wire protocol. */
+const GO_API_FOR_PROTOCOL = Object.freeze({
+  'chat-completions': 'openai-completions',
+  'responses': 'openai-responses',
+  'messages': 'anthropic-messages',
+  'generate-content': 'google-generative-ai',
+  'interactions': 'google-generative-ai',
+})
+
+/** Provider-id prefix of the plugin-managed routes for catalog models newer than DSH's own catalog. */
+const EXTRA_ROUTE_PREFIX = 'opencode-go-extra-'
+
+/** Display-name prefix that marks a plug-in-managed extra route. */
+const EXTRA_DISPLAY_PREFIX = 'OpenCode Go · extra'
+
+/** Thinking levels accepted by the pi-ai `reasoningEfforts` model field. */
+const GO_REASONING_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 
 /** Serve a cached quota/token snapshot for this long. */
 const CACHE_TTL_MS = 30_000
@@ -121,16 +142,157 @@ function messageOf(error) {
  * `.credentials.yaml` must take effect on the next refresh.
  * @returns the key text, or a reason code when there is none.
  */
-async function readApiKey() {
+
+/**
+ * Every OpenCode Go account the credentials file declares, primary key first.
+ *
+ * The primary key is `OPENCODE_GO_API_KEY`; further plans use numbered
+ * suffixes (`OPENCODE_GO_API_KEY_2`, `..._3`, ...), each spending through the
+ * matching `opencode-go-N` provider route. A file with one key therefore yields
+ * one account, which is the pre-multi-account shape.
+ * @returns the accounts, plus a reason when none could be read.
+ */
+
+/**
+ * Every OpenCode Go account the credentials file declares, primary key first.
+ *
+ * The primary key is `OPENCODE_GO_API_KEY`; further plans use numbered
+ * suffixes (`OPENCODE_GO_API_KEY_2`, `..._3`, ...). One plan can power several
+ * LLM routes (one per wire protocol), so each account carries every route its
+ * key is configured for; the naming convention is the fallback when the profile
+ * configuration cannot be read.
+ * @param providerMap - credential reference -> provider ids, from the LLM config.
+ * @returns the accounts, plus a reason when none could be read.
+ */
+async function readAccounts(providerMap) {
   let text
   try {
     text = await readFile(join(dshHome(), '.credentials.yaml'), 'utf8')
   } catch (error) {
-    return { key: null, reason: 'credentials-unreadable', message: messageOf(error) }
+    return { accounts: [], reason: 'credentials-unreadable', message: messageOf(error) }
   }
-  const match = new RegExp(`${CREDENTIAL_REF}:\\s*(\\S+)`).exec(text)
-  if (match === null || match[1].length === 0) return { key: null, reason: 'key-missing', message: null }
-  return { key: match[1], reason: null, message: null }
+  // Only the `refs:` block holds credential references; scanning the whole file
+  // could pick up an identically named key inside some other section.
+  const refsAt = text.indexOf('\nrefs:')
+  const scope = refsAt === -1 ? text : text.slice(refsAt)
+  const accounts = []
+  const pattern = new RegExp('^\\s+(OPENCODE_GO_API_KEY(?:_\\d+)?):\\s*(\\S+)\\s*$', 'gm')
+  let match
+  while ((match = pattern.exec(scope)) !== null) {
+    const numbered = /^OPENCODE_GO_API_KEY_(\d+)$/.exec(match[1])
+    const ordinal = numbered === null ? null : numbered[1]
+    const key = match[2]
+    const configured = providerMap instanceof Map ? providerMap.get(match[1]) : undefined
+    const providers = Array.isArray(configured) && configured.length > 0
+      ? [...configured]
+      : [ordinal === null ? GO_PROVIDER_ID : `${GO_PROVIDER_ID}-${ordinal}`]
+    accounts.push({
+      id: ordinal === null ? 'go' : `go-${ordinal}`,
+      ref: match[1],
+      providers,
+      key,
+      fingerprint: fingerprintOf(key),
+    })
+  }
+  accounts.sort((left, right) => {
+    if (left.ref === CREDENTIAL_REF) return -1
+    if (right.ref === CREDENTIAL_REF) return 1
+    return left.id.localeCompare(right.id, 'en', { numeric: true })
+  })
+  if (accounts.length === 0) return { accounts: [], reason: 'key-missing', message: null }
+  return { accounts, reason: null, message: null }
+}
+
+/**
+ * Map each credential reference to the LLM routes that spend it.
+ *
+ * Reading the map from the profile configuration (instead of assuming one route
+ * per key) is what lets a single plan cover several per-protocol routes: those
+ * requests all belong to the same account even though they carry different
+ * provider ids. An unavailable config editor degrades to the naming convention.
+ * @param ctx - plugin context.
+ * @returns credential reference -> provider ids; empty when unavailable.
+ */
+
+/**
+ * Whether one loader entry is the pi-ai carrier this plugin prices against.
+ * @param id - the entry's patch id.
+ * @returns whether it names the LLM entry.
+ */
+function isLlmEntryId(id) {
+  return typeof id === 'string'
+    && (id === LLM_ENTRY_ID || id === `include:${LLM_ENTRY_ID}` || id.endsWith(`:${LLM_ENTRY_ID}`))
+}
+
+/**
+ * Read every configured provider profile for the pi-ai entry.
+ *
+ * The config editor exposes the entry in two shapes (a layered
+ * `configuration()` view and the raw loader entries), so both are consulted and
+ * merged rather than betting on one internal shape. A later layer wins field by
+ * field, which is the same precedence the loader applies.
+ * @param editor - the config editor service.
+ * @returns provider id -> profile, as configured.
+ */
+function collectProviderProfiles(editor) {
+  const merged = {}
+  const absorb = (config) => {
+    const providers = config?.providers
+    if (providers === null || typeof providers !== 'object') return
+    Object.assign(merged, providers)
+  }
+  if (typeof editor.configuration === 'function') {
+    try {
+      for (const row of editor.configuration()) {
+        if (!isLlmEntryId(row?.entry?.options?.id)) continue
+        absorb(row.inherited)
+        absorb(row.override)
+      }
+    } catch {
+      // A shape this version does not expose; the fallback below still applies.
+    }
+  }
+  if (typeof editor.entries === 'function') {
+    try {
+      for (const entry of editor.entries()) {
+        if (!isLlmEntryId(entry?.options?.id)) continue
+        absorb(entry.options?.config)
+        absorb(entry.config)
+      }
+    } catch {
+      // Same: the naming convention still maps the accounts.
+    }
+  }
+  return merged
+}
+
+/**
+ * Map each credential reference to the LLM routes that spend it.
+ *
+ * Reading the map from the profile configuration (instead of assuming one route
+ * per key) is what lets a single plan cover several per-protocol routes: those
+ * requests all belong to the same account even though they carry different
+ * provider ids. An unavailable config editor degrades to the naming convention.
+ * @param ctx - plugin context.
+ * @returns credential reference -> provider ids; empty when unavailable.
+ */
+function resolveAccountProviders(ctx) {
+  const map = new Map()
+  let editor
+  try {
+    editor = ctx.get('configEditor')
+  } catch {
+    editor = undefined
+  }
+  if (editor === undefined || editor === null) return map
+  for (const [providerId, profile] of Object.entries(collectProviderProfiles(editor))) {
+    const ref = profile?.apiKeyEnv
+    if (typeof ref !== 'string' || ref.length === 0) continue
+    const list = map.get(ref)
+    if (list === undefined) map.set(ref, [providerId])
+    else list.push(providerId)
+  }
+  return map
 }
 
 /**
@@ -585,12 +747,115 @@ function localMonthStart(nowMs = Date.now()) {
  * @param periodStart - first instant of the billing period, or null.
  * @returns the models block of the payload.
  */
-async function buildModelUsage(key, periodStart) {
+
+/**
+ * Price and classify one set of usage rows into the block the panel renders.
+ * @param rows - raw rows from the session-log scan.
+ * @param catalog - the priced model catalog.
+ * @param periodStart - billing period start, echoed in the block.
+ * @returns one account's (or the whole machine's) model block.
+ */
+function summarizeModelRows(rows, catalog, periodStart) {
+  const priced = rows
+    .map((row) => pricedRow(row, catalog.byId.get(row.model)))
+    .sort((left, right) => {
+      const leftCost = left.cost === null ? -1 : left.cost
+      const rightCost = right.cost === null ? -1 : right.cost
+      return rightCost - leftCost || (right.inputTokens + right.outputTokens) - (left.inputTokens + left.outputTokens)
+    })
+  const goRows = priced.filter((row) => row.cost !== null)
+  const otherRows = priced.filter((row) => row.cost === null)
+  const usedCostByModel = new Map(goRows.map((row) => [row.model, row.cost]))
+  const catalogRows = [...catalog.byId.values()]
+    // The allowance card mirrors the chat picker: decision/embedding routes are
+    // never selectable for a conversation, so they would only add noise.
+    .filter((price) => price.type === null || price.type === 'chat')
+    .map((price) => {
+      const usedCost = usedCostByModel.get(price.id) ?? 0
+      const limit = price.monthlyLimit
+      return {
+        id: price.id,
+        name: price.name,
+        monthlyLimit: limit,
+        usedCost,
+        usedPercent: typeof limit === 'number' && limit > 0 ? (usedCost / limit) * 100 : null,
+        free: limit === null,
+        retired: false,
+      }
+    })
+  // Models used in this period that the upstream catalog no longer lists must
+  // stay in the breakdown. Dropping them made the per-model bill disagree with
+  // the period total, so they are appended with no monthly limit and no price.
+  const listed = new Set(catalogRows.map((row) => row.id))
+  const retiredRows = rows
+    .filter((row) => !listed.has(row.model))
+    .map((row) => ({
+      id: `${row.provider}|${row.model}`,
+      name: `${row.model} (${row.provider})`,
+      monthlyLimit: null,
+      usedCost: null,
+      usedPercent: null,
+      free: false,
+      retired: true,
+      requests: row.requests,
+      usedTokens: row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheWriteTokens,
+    }))
+  const allModels = [...catalogRows, ...retiredRows].sort((left, right) => {
+    if (left.retired !== right.retired) return left.retired ? 1 : -1
+    if (left.free !== right.free) return left.free ? 1 : -1
+    return (right.usedPercent ?? -1) - (left.usedPercent ?? -1)
+  })
+  return {
+    ok: true,
+    error: null,
+    rows: goRows,
+    otherRows,
+    allModels,
+    totalCost: goRows.reduce((sum, row) => sum + row.cost, 0),
+    totalRequests: rows.reduce((sum, row) => sum + row.requests, 0),
+    period: { start: periodStart },
+  }
+}
+
+/**
+ * Build the per-model usage block, sliced per account route.
+ *
+ * Each `assistant/message` event records the provider that served it, so the
+ * local figures split exactly along `opencode-go` / `opencode-go-N`. The top
+ * level keeps the all-route totals for older callers; `byProvider` carries one
+ * block per account route the payload's account list names.
+ * @param key - a bearer token for the priced catalog, or null.
+ * @param periodStart - billing period start.
+ * @param providers - account provider ids to slice out.
+ * @returns the model-usage block.
+ */
+
+/**
+ * Build the per-model usage block, sliced per provider and per account.
+ *
+ * Each `assistant/message` event records the provider that served it, so the
+ * local figures split exactly along the configured routes. The top level keeps
+ * the all-route totals for older callers; `byProvider` carries one block per
+ * route and `byAccount` one merged block per account (a plan covering several
+ * routes must not lose the requests served by its siblings).
+ * @param key - a bearer token for the priced catalog, or null.
+ * @param periodStart - billing period start.
+ * @param providers - provider ids to slice out.
+ * @param accounts - the accounts, each naming the providers it spends through.
+ * @returns the model-usage block.
+ */
+async function buildModelUsage(key, periodStart, providers, accounts) {
   const now = Date.now()
+  const wanted = Array.isArray(providers) ? providers : []
+  const accountList = Array.isArray(accounts) ? accounts : []
+  const signature = wanted.join(',')
+    + '|'
+    + accountList.map((account) => `${account.id}:${account.providers.join('+')}`).join(',')
   if (
     modelUsageCache !== null
     && now - modelUsageCache.at < MODEL_CACHE_TTL_MS
     && modelUsageCache.periodStart === periodStart
+    && modelUsageCache.signature === signature
   ) {
     return modelUsageCache.value
   }
@@ -608,79 +873,42 @@ async function buildModelUsage(key, periodStart) {
       totalCost: 0,
       totalRequests: 0,
       period: { start: periodStart },
+      byProvider: {},
+      byAccount: {},
     }
   }
   const catalog = await fetchCatalog(key)
-  const rows = usage.rows
-    .map((row) => pricedRow(row, catalog.byId.get(row.model)))
-    .sort((left, right) => {
-      const leftCost = left.cost === null ? -1 : left.cost
-      const rightCost = right.cost === null ? -1 : right.cost
-      return rightCost - leftCost || (right.inputTokens + right.outputTokens) - (left.inputTokens + left.outputTokens)
-    })
-  const goRows = rows.filter((row) => row.cost !== null)
-  const otherRows = rows.filter((row) => row.cost === null)
-  const usedCostByModel = new Map(goRows.map((row) => [row.model, row.cost]))
-  const catalogRows = [...catalog.byId.values()]
-    // The allowance card mirrors the chat picker: decision/embedding routes are
-    // never selectable for a conversation, so they would only add noise.
-    .filter((price) => price.type === null || price.type === 'chat')
-    .map((price) => {
-    const usedCost = usedCostByModel.get(price.id) ?? 0
-    const limit = price.monthlyLimit
-    return {
-      id: price.id,
-      name: price.name,
-      monthlyLimit: limit,
-      usedCost,
-      usedPercent: typeof limit === 'number' && limit > 0 ? (usedCost / limit) * 100 : null,
-      free: limit === null,
-      retired: false,
-    }
-  })
-  // Models used in this period that the upstream catalog no longer lists must
-  // stay in the breakdown. Dropping them made the per-model bill disagree with
-  // the period total, so they are appended with no monthly limit and no price.
-  const listed = new Set(catalogRows.map((row) => row.id))
-  const retiredRows = usage.rows
-    .filter((row) => !listed.has(row.model))
-    .map((row) => ({
-      // Include the provider: the same model id can be served by several routes
-      // (e.g. deepseek-flash via both the account and the official API route).
-      id: `${row.provider}|${row.model}`,
-      name: `${row.model} (${row.provider})`,
-      monthlyLimit: null,
-      usedCost: null,
-      usedPercent: null,
-      free: false,
-      retired: true,
-      requests: row.requests,
-      usedTokens: row.inputTokens + row.outputTokens + row.cacheReadTokens + row.cacheWriteTokens,
-    }))
-  const allModels = [...catalogRows, ...retiredRows].sort((left, right) => {
-    if (left.retired !== right.retired) return left.retired ? 1 : -1
-    if (left.free !== right.free) return left.free ? 1 : -1
-    return (right.usedPercent ?? -1) - (left.usedPercent ?? -1)
-  })
+  const whole = summarizeModelRows(usage.rows, catalog, periodStart)
+  const byProvider = {}
+  for (const provider of wanted) {
+    byProvider[provider] = summarizeModelRows(
+      usage.rows.filter((row) => row.provider === provider),
+      catalog,
+      periodStart,
+    )
+  }
+  const byAccount = {}
+  for (const account of accountList) {
+    byAccount[account.id] = summarizeModelRows(
+      usage.rows.filter((row) => account.providers.includes(row.provider)),
+      catalog,
+      periodStart,
+    )
+  }
   const value = {
-    ok: true,
-    error: null,
-    rows: goRows,
-    otherRows,
-    allModels,
-    totalCost: goRows.reduce((sum, row) => sum + row.cost, 0),
-    totalRequests: rows.reduce((sum, row) => sum + row.requests, 0),
-    period: { start: periodStart },
+    ...whole,
     scanned: { files: usage.files, events: usage.events, skipped: usage.skipped },
     catalogAt: catalog.ok ? catalog.at : null,
     catalogError: catalog.ok ? null : catalog.error,
     at: now,
+    byProvider,
+    byAccount,
   }
-  modelUsageCache = { at: now, periodStart, value }
+  modelUsageCache = { at: now, periodStart, signature, value }
   return value
 }
 
-/** One cached snapshot: when it was built, which key it belongs to, and its value. */
+/** One cached snapshot: when it was built, which account set it belongs to, and its value. */
 let cache = null
 
 /** A refresh currently in flight, shared by concurrent requests. */
@@ -693,10 +921,27 @@ let inFlight = null
  * @param fingerprint - display-safe fingerprint of `key`, or null.
  * @returns the JSON payload.
  */
-async function buildState(key, keyReason, keyMessage, fingerprint) {
-  const quotaPromise = key === null
-    ? Promise.resolve(unavailableQuota(keyReason, keyMessage))
-    : fetchQuota(key)
+
+/**
+ * Build one complete payload from all sources.
+ * @param accounts - the discovered accounts, primary first.
+ * @param accountsReason - why the account list is empty, when it is.
+ * @param accountsMessage - detail for `accountsReason`.
+ * @returns the JSON payload.
+ */
+
+/**
+ * Build one complete payload from all sources.
+ * @param accounts - the discovered accounts, primary first.
+ * @param accountsReason - why the account list is empty, when it is.
+ * @param accountsMessage - detail for `accountsReason`.
+ * @returns the JSON payload.
+ */
+async function buildState(accounts, accountsReason, accountsMessage) {
+  const quotaPromises = accounts.map((account) =>
+    account.key === null || account.key === undefined
+      ? Promise.resolve(unavailableQuota('key-missing', null))
+      : fetchQuota(account.key))
   const tokensPromise = summarizeTokens().catch((error) => ({
     ok: false,
     error: 'sessions-failed',
@@ -708,13 +953,35 @@ async function buildState(key, keyReason, keyMessage, fingerprint) {
     byDay: [],
   }))
 
-  const [quota, tokens] = await Promise.all([quotaPromise, tokensPromise])
+  const [quotas, tokens] = await Promise.all([Promise.all(quotaPromises), tokensPromise])
+  const accountViews = accounts.map((account, index) => ({
+    id: account.id,
+    ref: account.ref,
+    providers: [...account.providers],
+    provider: account.providers[0] ?? null,
+    fingerprint: account.fingerprint,
+    keyPresent: true,
+    quota: quotas[index],
+  }))
+  const primary = accountViews.length > 0 ? accountViews[0] : null
+  const primaryAccount = accounts.length > 0 ? accounts[0] : null
+  // The top-level quota stays the primary account's, so a single-account
+  // credentials file yields exactly the payload older clients expect.
+  const quota = primary === null
+    ? unavailableQuota(accountsReason ?? 'key-missing', accountsMessage)
+    : primary.quota
   const officialPeriodStart = subscriptionPeriodStart(quota)
   const periodEstimated = officialPeriodStart === null
   // Never leave the period unbounded: with no official boundary the local
   // month is used so retired models still clear at the next period.
   const periodStart = periodEstimated ? localMonthStart() : officialPeriodStart
-  const models = await buildModelUsage(key, periodStart).catch((error) => ({
+  const allProviders = [...new Set(accounts.flatMap((account) => account.providers))]
+  const models = await buildModelUsage(
+    primaryAccount === null ? null : primaryAccount.key,
+    periodStart,
+    allProviders,
+    accounts,
+  ).catch((error) => ({
     ok: false,
     error: 'models-failed',
     message: messageOf(error),
@@ -728,6 +995,8 @@ async function buildState(key, keyReason, keyMessage, fingerprint) {
     catalogAt: null,
     catalogError: null,
     at: Date.now(),
+    byProvider: {},
+    byAccount: {},
   }))
   // Reconcile the two independent sources: `tokens` is the all-history sum of
   // per-session counters, while `models` covers only requests inside the billing
@@ -748,16 +1017,21 @@ async function buildState(key, keyReason, keyMessage, fingerprint) {
   }
   tokens.detail = detail
   tokens.beyondPeriod = beyondPeriod
+  // The session-projection counters behind `tokens` are stored per session, not
+  // per provider, so they cannot be split between accounts; they stay the
+  // machine-wide figure and the panel labels them as such.
+  tokens.scope = 'all-accounts'
 
   const value = {
     quota,
     tokens,
     models,
     period: { start: periodStart, resetsAt: quota?.monthly?.resetsAt ?? null, estimated: periodEstimated },
-    account: { fingerprint, keyPresent: key !== null },
+    account: { fingerprint: primary === null ? null : primary.fingerprint, keyPresent: primary !== null },
+    accounts: accountViews,
     generatedAt: Date.now(),
   }
-  cache = { at: Date.now(), fingerprint, value }
+  cache = { at: Date.now(), signature: accounts.map((account) => account.fingerprint).join(','), value }
   return value
 }
 
@@ -766,15 +1040,28 @@ async function buildState(key, keyReason, keyMessage, fingerprint) {
  * credentials now name a different key (multi-account following).
  * @returns the JSON payload.
  */
-async function getState() {
-  const { key, reason, message } = await readApiKey()
-  const fingerprint = key === null ? null : fingerprintOf(key)
+
+/**
+ * Serve the cached snapshot, rebuilding it when it is older than the TTL or the
+ * credentials now name a different account set (multi-account following).
+ * @returns the JSON payload.
+ */
+
+/**
+ * Serve the cached snapshot, rebuilding it when it is older than the TTL or the
+ * credentials now name a different account set (multi-account following).
+ * @param providerMap - credential reference -> provider ids, when known.
+ * @returns the JSON payload.
+ */
+async function getState(providerMap) {
+  const { accounts, reason, message } = await readAccounts(providerMap)
+  const signature = accounts.map((account) => account.fingerprint).join(',')
   const now = Date.now()
-  if (cache !== null && now - cache.at < CACHE_TTL_MS && cache.fingerprint === fingerprint) {
+  if (cache !== null && now - cache.at < CACHE_TTL_MS && cache.signature === signature) {
     return cache.value
   }
   if (inFlight !== null) return inFlight
-  inFlight = buildState(key, reason, message, fingerprint).finally(() => {
+  inFlight = buildState(accounts, reason, message).finally(() => {
     inFlight = null
   })
   return inFlight
@@ -787,6 +1074,42 @@ class HttpError extends Error {
     this.status = status
     this.code = code
   }
+}
+
+/** The Harness protocol and endpoint the official Go catalog declares for one model. */
+function goModelProtocol(model) {
+  const declared = model?.api
+  if (declared === null || typeof declared !== 'object') return null
+  const keys = Object.keys(declared)
+  const preferred = typeof model.recommended_api === 'string' && keys.includes(model.recommended_api)
+    ? model.recommended_api
+    : keys[0]
+  if (typeof preferred !== 'string') return null
+  const api = GO_API_FOR_PROTOCOL[preferred]
+  const baseURL = declared[preferred]?.base_url
+  if (api === undefined || typeof baseURL !== 'string' || baseURL.length === 0) return null
+  return { api, baseURL }
+}
+
+/** Input modalities the official Go catalog declares, limited to Harness' model fields. */
+function goModelInput(model) {
+  const modalities = Array.isArray(model?.modalities?.input) ? model.modalities.input : []
+  const input = []
+  if (modalities.includes('text')) input.push('text')
+  if (modalities.some((modality) => typeof modality === 'string' && modality.startsWith('image/'))) input.push('image')
+  return input.length > 0 ? input : undefined
+}
+
+/** Selectable reasoning levels derived from the official Go catalog capabilities. */
+function goModelReasoningEfforts(model) {
+  const reasoning = model?.capabilities?.reasoning
+  if (reasoning?.supported !== true) return undefined
+  const efforts = {}
+  if (reasoning.toggle === true) efforts.off = null
+  for (const level of Array.isArray(reasoning.effort) ? reasoning.effort : []) {
+    if (GO_REASONING_LEVELS.has(level)) efforts[level] = level
+  }
+  return Object.keys(efforts).length > 0 ? efforts : undefined
 }
 
 /** Fetch and shape the official Go catalog for config writing. */
@@ -815,6 +1138,15 @@ async function fetchGoModels(key) {
     if (contextWindow === null) continue
     const entry = { id: model.id, name: typeof model.name === 'string' ? model.name : model.id, contextWindow }
     if (maxTokens !== null) entry.maxTokens = maxTokens
+    const protocol = goModelProtocol(model)
+    if (protocol !== null) {
+      entry.api = protocol.api
+      entry.baseURL = protocol.baseURL
+    }
+    const input = goModelInput(model)
+    if (input !== undefined) entry.input = input
+    const reasoningEfforts = goModelReasoningEfforts(model)
+    if (reasoningEfforts !== undefined) entry.reasoningEfforts = reasoningEfforts
     models.push(entry)
   }
   if (models.length === 0) throw new HttpError(502, 'catalog-empty', 'the Go catalog returned no models')
@@ -844,53 +1176,241 @@ async function fetchZenFreeModels() {
 }
 
 /**
+ * Installed-catalog model ids for the catalog route. A newer official catalog
+ * can list models this DSH build does not know; those cannot be written under
+ * the installed route (its models span several protocols), so they move to an
+ * extra route the plugin owns. Returns null when this runtime cannot answer
+ * (older DSH, where every catalog entry was accepted).
+ * @param ctx - plugin context.
+ * @returns the installed model ids, or null when unavailable.
+ */
+async function readInstalledGoModelIds(ctx) {
+  let llm
+  try {
+    llm = ctx.get('llm')
+  } catch {
+    return null
+  }
+  if (llm === undefined || llm === null || typeof llm.discoverModels !== 'function') return null
+  try {
+    const models = await llm.discoverModels(
+      PI_AI_SETTINGS_NAMESPACE,
+      { provider: GO_PROVIDER_ID },
+      AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    )
+    if (!Array.isArray(models) || models.length === 0) return null
+    const ids = models.map((model) => model?.id).filter((id) => typeof id === 'string')
+    return ids.length > 0 ? new Set(ids) : null
+  } catch {
+    return null
+  }
+}
+
+/** Fields written under the catalog route; capabilities stay inherited from the installed catalog. */
+function catalogModelEntry(model) {
+  const entry = { id: model.id, name: model.name, contextWindow: model.contextWindow }
+  if (model.maxTokens !== undefined) entry.maxTokens = model.maxTokens
+  return entry
+}
+
+/** Fields written under an extra route, which has no installed catalog entry to inherit from. */
+function extraModelEntry(model) {
+  const entry = catalogModelEntry(model)
+  if (model.input !== undefined) entry.input = model.input
+  if (model.reasoningEfforts !== undefined) entry.reasoningEfforts = model.reasoningEfforts
+  return entry
+}
+
+/** Provider id of the extra route for one wire protocol. */
+function extraRouteId(api) {
+  return EXTRA_ROUTE_PREFIX + api
+}
+
+/** Whether a provider profile is an extra route this plugin owns. */
+function isManagedExtraRoute(profile, api) {
+  return profile !== null && typeof profile === 'object'
+    && profile.apiKeyEnv === CREDENTIAL_REF
+    && profile.api === api
+    && typeof profile.displayName === 'string'
+    && profile.displayName.startsWith(EXTRA_DISPLAY_PREFIX)
+}
+
+/** Short protocol label for an extra route's display name. */
+function extraRouteLabel(api) {
+  if (api === 'openai-completions') return 'Chat Completions'
+  if (api === 'openai-responses') return 'Responses'
+  if (api === 'anthropic-messages') return 'Anthropic'
+  if (api === 'google-generative-ai') return 'Gemini'
+  return api
+}
+
+/** The complete provider profile for one extra route. */
+function buildExtraRouteProfile(api, baseURL, models) {
+  return {
+    displayName: `${EXTRA_DISPLAY_PREFIX} (${extraRouteLabel(api)})`,
+    apiKeyEnv: CREDENTIAL_REF,
+    api,
+    baseURL,
+    models: models.map(extraModelEntry),
+  }
+}
+
+/**
  * Refresh the Go (and optional Zen-free) model list inside the `llm-pi-ai`
  * profile config through the Config Editor, which validates the candidate,
  * writes the profile patch atomically, and reloads the plugin.
+ *
+ * DSH 0.3 refuses a model its installed pi-ai catalog does not list when the
+ * provider's installed models span more than one API protocol (opencode-go
+ * has four). Such models are put on plugin-managed extra routes that declare
+ * the protocol and endpoint the official catalog reports instead; when DSH
+ * later learns them, a refresh moves them back and drops the extra route.
  * @param ctx - plugin context.
  * @returns the refresh summary.
  */
 async function refreshModels(ctx) {
-  const { key } = await readApiKey()
-  if (key === null) throw new HttpError(503, 'key-missing', 'no OPENCODE_GO_API_KEY in .credentials.yaml')
+  // Any account's key can read the shared Go catalog; the primary one is used
+  // so a single-key installation behaves exactly as before.
+  const { accounts } = await readAccounts()
+  const primary = accounts.length > 0 ? accounts[0] : null
+  if (primary === null) throw new HttpError(503, 'key-missing', 'no OPENCODE_GO_API_KEY in .credentials.yaml')
+  const key = primary.key
   const editor = ctx.get('configEditor')
   if (editor === undefined) {
     throw new HttpError(503, 'editor-unavailable', 'the config editor service is not available in this profile')
   }
-  const entries = editor.entries()
-  const target = entries.find((entry) => {
+  const findTarget = () => editor.entries().find((entry) => {
     const id = entry?.options?.id
     return typeof id === 'string' && (id === LLM_ENTRY_ID || id === `include:${LLM_ENTRY_ID}` || id.endsWith(`:${LLM_ENTRY_ID}`))
   })
+  const target = findTarget()
   if (target === undefined) throw new HttpError(503, 'entry-missing', `profile has no "${LLM_ENTRY_ID}" loader entry`)
 
   const [goModels, zenFree] = await Promise.all([fetchGoModels(key), fetchZenFreeModels()])
-  let added = []
-  let removed = []
-  await editor.edit(target, (current) => {
-    const providers = { ...(current?.providers ?? {}) }
-    const goProfile = providers[GO_PROVIDER_ID]
-    if (goProfile !== undefined) {
-      const before = new Set((goProfile.models ?? []).map((model) => model.id))
-      const after = new Set(goModels.map((model) => model.id))
-      added = [...after].filter((id) => !before.has(id))
-      removed = [...before].filter((id) => !after.has(id))
-      providers[GO_PROVIDER_ID] = { ...goProfile, models: goModels }
+  const installed = await readInstalledGoModelIds(ctx)
+  const supportedProtocols = new Set(Object.values(GO_API_FOR_PROTOCOL))
+  const forcedExtra = new Set()
+  const preSkipped = new Map()
+
+  let result = null
+  // The first pass is usually enough; each retry moves one model the runtime
+  // still rejected off the catalog route (the validation error names it).
+  for (let attempt = 0; attempt <= goModels.length; attempt++) {
+    const onCatalogRoute = []
+    const extraGroups = new Map()
+    const skipped = []
+    for (const model of goModels) {
+      if (preSkipped.has(model.id)) {
+        skipped.push({ id: model.id, reason: preSkipped.get(model.id) })
+        continue
+      }
+      const servedByCatalog = !forcedExtra.has(model.id) && (installed === null || installed.has(model.id))
+      if (servedByCatalog) {
+        onCatalogRoute.push(model)
+        continue
+      }
+      if (typeof model.api !== 'string' || !supportedProtocols.has(model.api)
+        || typeof model.baseURL !== 'string' || model.baseURL.length === 0) {
+        preSkipped.set(model.id, 'protocol-unknown')
+        skipped.push({ id: model.id, reason: 'protocol-unknown' })
+        continue
+      }
+      const group = extraGroups.get(model.api)
+      if (group === undefined) {
+        extraGroups.set(model.api, { api: model.api, baseURL: model.baseURL, models: [model] })
+      } else if (group.baseURL === model.baseURL) {
+        group.models.push(model)
+      } else {
+        preSkipped.set(model.id, 'endpoint-conflict')
+        skipped.push({ id: model.id, reason: 'endpoint-conflict' })
+      }
     }
-    const zenProfile = providers[ZEN_PROVIDER_ID]
-    if (zenProfile !== undefined && zenFree.length > 0) {
-      providers[ZEN_PROVIDER_ID] = { ...zenProfile, models: zenFree }
+
+    let outcome = null
+    try {
+      await editor.edit(target, (current) => {
+        const providers = { ...(current?.providers ?? {}) }
+        const extras = []
+        const extraModels = new Set()
+        const desired = new Set()
+        for (const group of extraGroups.values()) {
+          const id = extraRouteId(group.api)
+          const existing = providers[id]
+          if (existing !== undefined && !isManagedExtraRoute(existing, group.api)) {
+            for (const model of group.models) skipped.push({ id: model.id, reason: 'route-id-in-use' })
+            continue
+          }
+          const profile = buildExtraRouteProfile(group.api, group.baseURL, group.models)
+          providers[id] = profile
+          desired.add(id)
+          for (const model of group.models) extraModels.add(model.id)
+          extras.push({
+            id,
+            displayName: profile.displayName,
+            api: group.api,
+            models: group.models.map((model) => model.id),
+          })
+        }
+        // Drop plugin-owned extra routes whose models no longer need them.
+        for (const [id, profile] of Object.entries(providers)) {
+          if (!desired.has(id) && id.startsWith(EXTRA_ROUTE_PREFIX) && isManagedExtraRoute(profile, profile?.api)) {
+            delete providers[id]
+          }
+        }
+        const goProfile = providers[GO_PROVIDER_ID]
+        if (goProfile !== undefined) {
+          providers[GO_PROVIDER_ID] = { ...goProfile, models: onCatalogRoute.map(catalogModelEntry) }
+        }
+        const served = new Set(onCatalogRoute.map((model) => model.id))
+        for (const id of extraModels) served.add(id)
+        const before = new Set()
+        if (goProfile !== undefined) {
+          for (const model of goProfile.models ?? []) if (typeof model?.id === 'string') before.add(model.id)
+        }
+        for (const [id, profile] of Object.entries(current?.providers ?? {})) {
+          if (!id.startsWith(EXTRA_ROUTE_PREFIX) || !isManagedExtraRoute(profile, profile?.api)) continue
+          for (const model of profile.models ?? []) if (typeof model?.id === 'string') before.add(model.id)
+        }
+        const zenProfile = providers[ZEN_PROVIDER_ID]
+        if (zenProfile !== undefined && zenFree.length > 0) {
+          providers[ZEN_PROVIDER_ID] = { ...zenProfile, models: zenFree }
+        }
+        outcome = {
+          added: [...served].filter((id) => !before.has(id)),
+          removed: [...before].filter((id) => !served.has(id)),
+          total: served.size,
+          extras,
+          skipped: [...skipped],
+        }
+        return { ...(current ?? {}), providers }
+      })
+      result = outcome
+      break
+    } catch (error) {
+      const message = messageOf(error)
+      const match = /provider "opencode-go" cannot serve model "([^"]+)"/.exec(message)
+      if (match === null || attempt >= goModels.length) throw error
+      const rejected = goModels.find((model) => model.id === match[1])
+      if (rejected === undefined) throw error
+      if (typeof rejected.api === 'string' && supportedProtocols.has(rejected.api)
+        && typeof rejected.baseURL === 'string' && rejected.baseURL.length > 0) {
+        forcedExtra.add(rejected.id)
+      } else {
+        preSkipped.set(rejected.id, 'protocol-unknown')
+      }
     }
-    return { ...(current ?? {}), providers }
-  })
+  }
+  if (result === null) throw new Error('model list refresh did not settle')
   modelUsageCache = null
   catalogCache = null
   return {
     ok: true,
-    added,
-    removed,
-    total: goModels.length,
+    added: result.added,
+    removed: result.removed,
+    total: result.total,
     zenFree: zenFree.length,
+    extras: result.extras,
+    skipped: result.skipped,
     at: Date.now(),
   }
 }
@@ -924,7 +1444,7 @@ export function apply(ctx) {
             return
           }
           try {
-            const state = await getState()
+            const state = await getState(resolveAccountProviders(ctx))
             sendJson(res, 200, state, req.method)
           } catch (error) {
             const message = messageOf(error)
