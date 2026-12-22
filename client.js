@@ -3,7 +3,7 @@
  *
  * Renders the Settings → Usage section: OpenCode Go plan quota, local token
  * totals with cache hit rate, day buckets, and the active account fingerprint.
- * Data comes from the Host half's `GET /dsh-usage/state`; this module owns no
+ * Data comes from the Host half's `GET /api/dsh-usage/state`; this module owns no
  * network logic beyond that read, polls every 60 seconds while mounted, and
  * offers a manual refresh.
  *
@@ -447,7 +447,7 @@ window.__ModuleLoader__.load({
       const load = React.useCallback(async (manual) => {
         if (manual) setRefreshing(true)
         try {
-          const response = await fetch('/dsh-usage/state', {
+          const response = await fetch('/api/dsh-usage/state', {
             headers: { accept: 'application/json' },
             cache: 'no-store',
           })
@@ -479,7 +479,7 @@ window.__ModuleLoader__.load({
         setModelsRefreshing(true)
         setModelsResult(null)
         try {
-          const response = await fetch('/dsh-usage/refresh-models', {
+          const response = await fetch('/api/dsh-usage/refresh-models', {
             method: 'POST',
             headers: { accept: 'application/json' },
             cache: 'no-store',

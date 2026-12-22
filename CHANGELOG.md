@@ -6,7 +6,14 @@
 
 | 日期 | 版本 | 改动 | 原因 | 依据 |
 |---|---|---|---|---|
+| 2026-12-22 | 1.2.1 | 设置 → 用量 的后端路由迁到 DSH 宿主认证的 Connection Fetch 通道（`/api/dsh-usage/*`）；`engines.dsh >=0.2.3` | 原 `webServer.register('/dsh-usage/*')` 在旧宿主上无访问校验，市场条目需保留 HTTP 路由披露；接入宿主准入后移除披露 | 见下方 1.2.1 条目 |
 | 2026-12-17 | 1.2.0 | 新增多账号切换；刷新模型清单时把 DSH 内置目录不认识的官方模型放到独立路由，兼容 DSH 0.3 | 旧逻辑在 DSH 0.3 上被整批校验拒绝导致刷新失败；多账号能力补齐文档与发布 | 见下方 1.2.0 条目 |
+
+## 1.2.1 — 2026-12-22
+
+- 设置 → 用量 的两个后端接口从 `ctx.webServer.register('/dsh-usage/*')` 改到 `ctx.connection.fetch.register`，路径改为 `/api/dsh-usage/state` 与 `/api/dsh-usage/refresh-models`，只接受经过 DSH 宿主准入的 owner 会话；`client.js` 调用路径同步更新。
+- `package.json` 增加 `engines.dsh: ">=0.2.3"`。
+- 功能与展示不变。
 
 ## 1.2.0 — 2026-12-17
 

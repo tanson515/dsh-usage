@@ -31,7 +31,7 @@ dsh plugin add github:tanson515/dsh-usage
 
 ## 前提条件
 
-- DSH 运行时 `dsh.bundle` 插件协议（0.2.x 及以上）；
+- DSH 运行时 `>= 0.2.3`（设置页路由走宿主认证的 Connection Fetch `/api` 通道）；
 - 在 `$DSH_HOME/.credentials.yaml` 中配置 `OPENCODE_GO_API_KEY`（OpenCode Go 订阅的 API key）。没有 key 时面板仍会打开，但只显示本地统计，官方额度区块会提示缺少 key。
 
 ## 面板说明
@@ -48,6 +48,7 @@ dsh plugin add github:tanson515/dsh-usage
 
 ## 更新记录
 
+- **1.2.1**（2026-12-22）：设置 → 用量 的后端路由迁到 DSH 宿主认证的 Connection Fetch 通道（`/api/dsh-usage/*`，需要 DSH `>= 0.2.3`）；功能与展示不变。详见 [CHANGELOG.md](CHANGELOG.md)。
 - **1.2.0**（2026-12-17）：新增多账号切换（按 `.credentials.yaml` 中的 `OPENCODE_GO_API_KEY` / `_2`… 分账号查看配额与模型用量，并按 `apiKeyEnv` 合并同一账号的多协议路由）；修复 DSH 0.3 上「刷新模型清单」被内置目录不认识的新模型整批拒绝的问题，这类模型改由插件管理的独立路由 `opencode-go-extra-*` 承载，DSH 内置目录更新后再次刷新会自动迁回，面板补充独立路由与跳过提示。详见 [CHANGELOG.md](CHANGELOG.md)。
 - **1.1.0**：修复「刷新模型清单」报 `maxTokens expected number >= 1 but got 0`（上游目录混入 decision / embedding 模型，过滤非 chat 与非正 limit）；额度卡保留本周期已下架模型并标记「已下架」，新周期自动清退；token 卡新增「本周期明细 / 周期外 / 全部历史」恒等对账；官方额度接口不可用时按本地自然月兜底周期。
 - **1.0.0**：首个版本。
@@ -63,7 +64,7 @@ dsh plugin add link:/path/to/this/repo
 
 | 文件 | 作用 |
 |---|---|
-| `index.js` | Host 半边：提供 `/dsh-usage/state`、`/dsh-usage/refresh-models` 两个 HTTP 接口 |
+| `index.js` | Host 半边：提供 `/api/dsh-usage/state`、`/api/dsh-usage/refresh-models` 两个宿主认证 HTTP 接口 |
 | `client.js` | Client 半边：注册设置页「用量」section，轮询 host 快照 |
 | `cordis.patch.yml` | bundle manifest：向 loader 插入 `dsh-go-quota` 行 |
 | `locale/*.json` | 中英文文案 |

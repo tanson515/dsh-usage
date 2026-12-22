@@ -3,7 +3,7 @@
  *
  * Serves two JSON endpoints consumed by the Client half's Settings → Usage panel:
  *
- *  - `GET /dsh-usage/state` — read-only snapshot:
+ *  - `GET /api/dsh-usage/state` — read-only snapshot:
  *      1. OpenCode Go plan quota from `https://opencode.ai/zen/go/v1/usage`
  *         (official rolling/weekly/monthly percentages, key bearer token).
  *      2. Local token totals from the session projection cache under
@@ -12,7 +12,7 @@
  *         (`$DSH_HOME/sessions/**\/session.v4.jsonl.zstd`, concatenated zstd
  *         frames) and priced with the official Go model catalog.
  *
- *  - `POST /dsh-usage/refresh-models` — pull the current official Go model
+ *  - `POST /api/dsh-usage/refresh-models` — pull the current official Go model
  *    catalog and rewrite the `llm-pi-ai` profile config through the Config
  *    Editor, so newly listed models appear and removed ones disappear without
  *    hand-editing `cordis.patch.yml`.
@@ -32,8 +32,8 @@ import { zstdDecompressSync } from 'node:zlib'
 /** Loader row name; also the module id the Client artifact registers under. */
 export const name = 'dsh-go-quota'
 
-/** The endpoint needs the browser HTTP carrier. */
-export const inject = ['webServer']
+/** Settings page routes use DSH's owner-authenticated Connection Fetch channel. */
+export const inject = ['connection']
 
 /** Credential reference in `.credentials.yaml`. */
 const CREDENTIAL_REF = 'OPENCODE_GO_API_KEY'
@@ -1415,37 +1415,22 @@ async function refreshModels(ctx) {
   }
 }
 
-/** Write one JSON response. */
-function sendJson(res, status, value, method) {
-  const body = JSON.stringify(value)
-  res.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'cache-control': 'no-store',
-    'content-length': Buffer.byteLength(body),
-  })
-  res.end(method === 'HEAD' ? undefined : body)
-}
-
 /**
  * Host plugin entry: register the read-only state route and the model-refresh
- * action on the browser carrier.
- * @param ctx - plugin context (requires `webServer`).
+ * action on DSH's authenticated Connection Fetch channel.
+ * @param ctx - plugin context (requires `connection`).
  */
 export function apply(ctx) {
   ctx.effect(
     () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: '/dsh-usage/state',
-        async handler(req, res) {
-          if (req.method !== 'GET' && req.method !== 'HEAD') {
-            res.writeHead(405, { allow: 'GET, HEAD' })
-            res.end()
-            return
-          }
+      ctx.connection.fetch.register({
+        path: '/api/dsh-usage/state',
+        methods: ['GET', 'HEAD'],
+        requestBody: 'buffered',
+        async fetch() {
           try {
             const state = await getState(resolveAccountProviders(ctx))
-            sendJson(res, 200, state, req.method)
+            return Response.json(state, { headers: { 'cache-control': 'no-store' } })
           } catch (error) {
             const message = messageOf(error)
             try {
@@ -1453,27 +1438,26 @@ export function apply(ctx) {
             } catch {
               // logging must never break the response
             }
-            sendJson(res, 503, { error: 'state-unavailable', message }, req.method)
+            return Response.json(
+              { error: 'state-unavailable', message },
+              { status: 503, headers: { 'cache-control': 'no-store' } },
+            )
           }
         },
       }),
-    'dsh-go-quota: GET /dsh-usage/state',
+    'dsh-go-quota: GET /api/dsh-usage/state',
   )
 
   ctx.effect(
     () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: '/dsh-usage/refresh-models',
-        async handler(req, res) {
-          if (req.method !== 'POST') {
-            res.writeHead(405, { allow: 'POST' })
-            res.end()
-            return
-          }
+      ctx.connection.fetch.register({
+        path: '/api/dsh-usage/refresh-models',
+        methods: ['POST'],
+        requestBody: 'buffered',
+        async fetch() {
           try {
             const result = await refreshModels(ctx)
-            sendJson(res, 200, result, req.method)
+            return Response.json(result, { headers: { 'cache-control': 'no-store' } })
           } catch (error) {
             const status = error instanceof HttpError ? error.status : 500
             const code = error instanceof HttpError ? error.code : 'refresh-failed'
@@ -1483,10 +1467,13 @@ export function apply(ctx) {
             } catch {
               // logging must never break the response
             }
-            sendJson(res, status, { ok: false, error: code, message }, req.method)
+            return Response.json(
+              { ok: false, error: code, message },
+              { status, headers: { 'cache-control': 'no-store' } },
+            )
           }
         },
       }),
-    'dsh-go-quota: POST /dsh-usage/refresh-models',
+    'dsh-go-quota: POST /api/dsh-usage/refresh-models',
   )
 }
