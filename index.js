@@ -8,9 +8,13 @@
  *         (official rolling/weekly/monthly percentages, key bearer token).
  *      2. Local token totals from the session projection cache under
  *         `$DSH_HOME/storages/session_projcache/sessions/*.json`.
- *      3. Per-model usage and estimated cost, aggregated from the session logs
- *         (`$DSH_HOME/sessions/**\/session.v4.jsonl.zstd`, concatenated zstd
- *         frames) and priced with the official Go model catalog.
+ *      3. Local per-model usage rows (the legacy `models` block, kept for API
+ *         compatibility and token reconciliation), aggregated from the session
+ *         logs and priced with the official Go model catalog.
+ *      4. Official Console usage by model for each account, exported as CSV by
+ *         `https://opencode.ai/console/api/v2/usage/export` (workspace-wide,
+ *         UTC-day granularity; needs `usage:read` on the key). The model
+ *         allowance card now reads this instead of local estimates.
  *
  *  - `POST /api/dsh-usage/refresh-models` — pull the current official Go model
  *    catalog and rewrite the `llm-pi-ai` profile config through the Config
@@ -85,6 +89,15 @@ const MODEL_CACHE_TTL_MS = 60_000
 
 /** The model catalog changes rarely; one hour is plenty. */
 const CATALOG_TTL_MS = 60 * 60 * 1000
+
+/** Official Console usage export (CSV per UTC day / user / provider / model; needs `usage:read`). */
+const CONSOLE_USAGE_URL = 'https://opencode.ai/console/api/v2/usage/export'
+
+/** Console usage is reported by whole UTC days and changes slowly; cache five minutes. */
+const CONSOLE_USAGE_TTL_MS = 5 * 60 * 1000
+
+/** Console export is a larger read; allow a little longer than the quota calls. */
+const CONSOLE_USAGE_TIMEOUT_MS = 20_000
 
 /** Per-attempt network timeout. */
 const REQUEST_TIMEOUT_MS = 15_000
@@ -765,7 +778,13 @@ function summarizeModelRows(rows, catalog, periodStart) {
     })
   const goRows = priced.filter((row) => row.cost !== null)
   const otherRows = priced.filter((row) => row.cost === null)
-  const usedCostByModel = new Map(goRows.map((row) => [row.model, row.cost]))
+  // A model can appear on several routes of one account (e.g. opencode-go-2 and
+  // opencode-go-3). `new Map(rows.map(...))` kept only the last route's cost and
+  // silently lost the earlier ones; sum them so the per-model bill adds up.
+  const usedCostByModel = new Map()
+  for (const row of goRows) {
+    usedCostByModel.set(row.model, (usedCostByModel.get(row.model) ?? 0) + row.cost)
+  }
   const catalogRows = [...catalog.byId.values()]
     // The allowance card mirrors the chat picker: decision/embedding routes are
     // never selectable for a conversation, so they would only add noise.
@@ -908,6 +927,367 @@ async function buildModelUsage(key, periodStart, providers, accounts) {
   return value
 }
 
+// ---------------------------------------------------------------------------
+// Official Console usage export (the model-allowance card's data source)
+// ---------------------------------------------------------------------------
+
+/** Latest successful official Console usage per account (ref + key fingerprint + period day). */
+const consoleUsageCache = new Map()
+
+/**
+ * Parse an RFC-4180-style CSV document (quoted fields, escaped quotes, CRLF,
+ * optional BOM) into raw string rows.
+ * @param text - the CSV body.
+ * @returns rows of raw string cells; the first row is the header.
+ */
+function parseUsageCsv(text) {
+  const rows = []
+  let row = []
+  let field = ''
+  let quoted = false
+  const source = typeof text === 'string' ? text : ''
+  const start = source.charCodeAt(0) === 0xfeff ? 1 : 0
+  for (let index = start; index < source.length; index += 1) {
+    const char = source[index]
+    if (quoted) {
+      if (char === '"') {
+        if (source[index + 1] === '"') {
+          field += '"'
+          index += 1
+        } else {
+          quoted = false
+        }
+      } else {
+        field += char
+      }
+    } else if (char === '"') {
+      quoted = true
+    } else if (char === ',') {
+      row.push(field)
+      field = ''
+    } else if (char === '\n') {
+      row.push(field)
+      field = ''
+      if (row.length > 1 || row[0].length > 0) rows.push(row)
+      row = []
+    } else if (char !== '\r') {
+      field += char
+    }
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field)
+    rows.push(row)
+  }
+  return rows
+}
+
+/**
+ * Derive each account's own billing period (from its official monthly reset
+ * time) and the export window that is guaranteed to cover it.
+ *
+ * The export only accepts 7d/30d/90d and buckets by whole UTC days. A monthly
+ * period can touch 31 UTC dates, so on its last day a 30d window would miss
+ * day one; 90d is always used when the period is known. The first UTC day is
+ * approximated from 00:00, so usage before the exact reset moment (in the
+ * previous period) is included in that first day.
+ * @param quota - the account's official quota block.
+ * @returns the period metadata used for fetching and filtering.
+ */
+function consolePeriodMeta(quota) {
+  const periodStart = subscriptionPeriodStart(quota)
+  const resetsAt = typeof quota?.monthly?.resetsAt === 'string' ? quota.monthly.resetsAt : null
+  if (periodStart === null) {
+    return { mode: 'recent30d', range: '30d', periodStart: null, periodStartDay: null, resetsAt }
+  }
+  return {
+    mode: 'period',
+    range: '90d',
+    periodStart,
+    periodStartDay: new Date(periodStart).toISOString().slice(0, 10),
+    resetsAt,
+  }
+}
+
+/** Empty official-usage aggregate with the stable shape. */
+function emptyConsoleTotals() {
+  return {
+    requests: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    costMicroCents: 0,
+    costUsd: 0,
+    normalizedPercent: null,
+    pricedModels: 0,
+    unpricedModels: 0,
+  }
+}
+
+/**
+ * An unavailable Console usage block. The payload shape is identical to a
+ * successful one so the panel never has to guess.
+ * @param error - stable error code.
+ * @param message - human-readable detail.
+ * @param meta - consolePeriodMeta() output, when available.
+ * @returns the failed block.
+ */
+function emptyConsoleUsage(error, message, meta) {
+  return {
+    ok: false,
+    error,
+    message: message ?? null,
+    stale: false,
+    mode: meta?.mode ?? 'recent30d',
+    range: meta?.range ?? '30d',
+    periodStart: meta?.periodStart ?? null,
+    periodStartDay: meta?.periodStartDay ?? null,
+    resetsAt: meta?.resetsAt ?? null,
+    fetchedAt: null,
+    catalogOk: null,
+    models: [],
+    totals: emptyConsoleTotals(),
+  }
+}
+
+/**
+ * Fetch one account's official Console usage CSV for its current period.
+ *
+ * The API key stays in this function (bearer header only). Results are cached
+ * per account + period for five minutes; a forced refresh ignores that cache.
+ * On failure the last successful block for the same period is served with
+ * `stale: true` and the error attached, otherwise an unavailable block with a
+ * stable error code is returned.
+ * @param account - discovered account, including key and fingerprint.
+ * @param quota - that account's official quota block.
+ * @param force - bypass the five-minute cache (manual refresh).
+ * @returns the account's Console usage block.
+ */
+async function fetchConsoleUsage(account, quota, force = false) {
+  const meta = consolePeriodMeta(quota)
+  const cacheKey = `${account.ref}|${account.fingerprint}|${meta.periodStartDay ?? 'recent30d'}`
+  const cached = consoleUsageCache.get(cacheKey)
+  const now = Date.now()
+  if (force !== true && cached !== undefined && now - cached.at < CONSOLE_USAGE_TTL_MS) return cached.value
+
+  const fail = (error, message) => {
+    if (cached !== undefined) {
+      return { ...cached.value, ok: true, stale: true, error, message }
+    }
+    return emptyConsoleUsage(error, message, meta)
+  }
+
+  let response
+  try {
+    response = await fetch(`${CONSOLE_USAGE_URL}?range=${meta.range}`, {
+      method: 'GET',
+      redirect: 'follow',
+      headers: {
+        authorization: `Bearer ${account.key}`,
+        accept: 'text/csv',
+        'user-agent': 'dsh-go-quota/1.2.2',
+      },
+      signal: AbortSignal.timeout(CONSOLE_USAGE_TIMEOUT_MS),
+    })
+  } catch (error) {
+    return fail('request-failed', messageOf(error))
+  }
+
+  if (!response.ok) {
+    let raw = ''
+    try {
+      raw = await response.text()
+    } catch {
+      // The status code alone is enough to report the failure.
+    }
+    let upstream = null
+    try {
+      upstream = JSON.parse(raw)?.error ?? null
+    } catch {
+      upstream = null
+    }
+    if (response.status === 401) return fail('unauthorized', 'HTTP 401: the API key is invalid or expired')
+    if (response.status === 403) {
+      const reason = typeof upstream?.message === 'string'
+        ? upstream.message
+        : (typeof upstream?.code === 'string' ? upstream.code : 'missing usage:read permission for this API key')
+      return fail('forbidden', `HTTP 403: ${reason}`)
+    }
+    if (response.status === 429) return fail('rate-limited', 'HTTP 429: too many requests')
+    const detail = typeof upstream?.message === 'string' ? `: ${upstream.message}` : ''
+    return fail('request-failed', `HTTP ${response.status}${detail}`)
+  }
+
+  let text
+  try {
+    text = await response.text()
+  } catch (error) {
+    return fail('request-failed', messageOf(error))
+  }
+  const catalog = await fetchCatalog(account.key)
+  const fetchedAt = Date.now()
+  const value = summarizeConsoleUsage(text, catalog, meta, fetchedAt)
+  if (value.ok !== true) return fail(value.error, value.message)
+  consoleUsageCache.set(cacheKey, { at: fetchedAt, value })
+  return value
+}
+
+/**
+ * Turn one official Console usage CSV into the per-model allowance block.
+ *
+ * Only `provider === "opencode-go"` rows count towards the Go allowance;
+ * rows are aggregated by model across user types/users and filtered to the
+ * account's period (by UTC day). Costs are accumulated in integer
+ * micro-cents (`cost_micro_cents`, 1 USD = 100000000) and converted to USD for
+ * display. Models absent from the current catalog stay listed (retired), with
+ * their official cost but no allowance share.
+ * @param text - raw CSV text from the export endpoint.
+ * @param catalog - fetchCatalog() result for model names and monthly limits.
+ * @param meta - consolePeriodMeta() output.
+ * @param fetchedAt - payload build timestamp.
+ * @returns the per-model Console block (ok or bad-payload).
+ */
+function summarizeConsoleUsage(text, catalog, meta, fetchedAt) {
+  const table = parseUsageCsv(text)
+  if (table.length < 2) {
+    return { ok: false, error: 'bad-payload', message: 'the official usage export returned no rows' }
+  }
+  const header = table[0].map((cell) => cell.trim().toLowerCase())
+  const column = (name) => header.indexOf(name)
+  const index = {
+    day: column('day'),
+    provider: column('provider'),
+    model: column('model'),
+    requests: column('requests'),
+    costMicroCents: column('cost_micro_cents'),
+    costUsd: column('cost_usd'),
+    inputTokens: column('input_tokens'),
+    outputTokens: column('output_tokens'),
+    cacheReadTokens: column('cache_read_tokens'),
+    cacheWrite5m: column('cache_write_5m_tokens'),
+    cacheWrite1h: column('cache_write_1h_tokens'),
+  }
+  const missing = ['day', 'provider', 'model', 'requests'].filter((name) => index[name] === -1)
+  if (index.costMicroCents === -1 && index.costUsd === -1) missing.push('cost_micro_cents')
+  if (missing.length > 0) {
+    return { ok: false, error: 'bad-payload', message: `usage export is missing columns: ${missing.join(', ')}` }
+  }
+  const cell = (row, position) => (position >= 0 && position < row.length ? row[position] : '')
+  const number = (raw) => {
+    if (typeof raw !== 'string' || raw.length === 0) return 0
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+  }
+
+  const byModel = new Map()
+  for (let rowIndex = 1; rowIndex < table.length; rowIndex += 1) {
+    const row = table[rowIndex]
+    if (String(cell(row, index.provider)).trim() !== 'opencode-go') continue
+    const day = String(cell(row, index.day)).trim()
+    if (meta.periodStartDay !== null && day < meta.periodStartDay) continue
+    const model = String(cell(row, index.model)).trim()
+    if (model.length === 0) continue
+    const rawMicro = cell(row, index.costMicroCents)
+    const costMicroCents = index.costMicroCents === -1 || rawMicro === ''
+      ? Math.round(number(cell(row, index.costUsd)) * 100_000_000)
+      : number(rawMicro)
+    const requests = number(cell(row, index.requests))
+    const inputTokens = number(cell(row, index.inputTokens))
+    const outputTokens = number(cell(row, index.outputTokens))
+    const cacheReadTokens = number(cell(row, index.cacheReadTokens))
+    const cacheWriteTokens = number(cell(row, index.cacheWrite5m)) + number(cell(row, index.cacheWrite1h))
+    if (requests === 0 && costMicroCents === 0 && inputTokens === 0
+      && outputTokens === 0 && cacheReadTokens === 0 && cacheWriteTokens === 0) continue
+    let entry = byModel.get(model)
+    if (entry === undefined) {
+      entry = {
+        id: model,
+        requests: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costMicroCents: 0,
+      }
+      byModel.set(model, entry)
+    }
+    entry.requests += requests
+    entry.inputTokens += inputTokens
+    entry.outputTokens += outputTokens
+    entry.cacheReadTokens += cacheReadTokens
+    entry.cacheWriteTokens += cacheWriteTokens
+    entry.costMicroCents += costMicroCents
+  }
+
+  const catalogOk = catalog?.ok === true && catalog.byId instanceof Map
+  const lookup = catalogOk ? catalog.byId : null
+  const models = [...byModel.values()].map((entry) => {
+    const info = lookup === null ? undefined : lookup.get(entry.id)
+    const limit = typeof info?.monthlyLimit === 'number' && Number.isFinite(info.monthlyLimit) && info.monthlyLimit > 0
+      ? info.monthlyLimit
+      : null
+    const retired = lookup !== null && info === undefined
+    const free = lookup !== null && info !== undefined && limit === null
+    const costUsd = entry.costMicroCents / 100_000_000
+    return {
+      id: entry.id,
+      provider: 'opencode-go',
+      name: info?.name ?? entry.id,
+      monthlyLimit: limit,
+      free,
+      retired,
+      requests: entry.requests,
+      inputTokens: entry.inputTokens,
+      outputTokens: entry.outputTokens,
+      cacheReadTokens: entry.cacheReadTokens,
+      cacheWriteTokens: entry.cacheWriteTokens,
+      costMicroCents: entry.costMicroCents,
+      costUsd,
+      usedPercent: limit === null ? null : (costUsd / limit) * 100,
+    }
+  })
+  models.sort((left, right) => (
+    right.costMicroCents - left.costMicroCents
+    || right.requests - left.requests
+    || left.id.localeCompare(right.id)
+  ))
+
+  const totals = emptyConsoleTotals()
+  let normalized = 0
+  for (const model of models) {
+    totals.requests += model.requests
+    totals.inputTokens += model.inputTokens
+    totals.outputTokens += model.outputTokens
+    totals.cacheReadTokens += model.cacheReadTokens
+    totals.cacheWriteTokens += model.cacheWriteTokens
+    totals.costMicroCents += model.costMicroCents
+    if (model.monthlyLimit !== null) {
+      normalized += model.usedPercent
+      totals.pricedModels += 1
+    } else {
+      totals.unpricedModels += 1
+    }
+  }
+  totals.costUsd = totals.costMicroCents / 100_000_000
+  totals.normalizedPercent = totals.pricedModels > 0 ? normalized : null
+
+  return {
+    ok: true,
+    error: null,
+    message: null,
+    stale: false,
+    mode: meta.mode,
+    range: meta.range,
+    periodStart: meta.periodStart ?? null,
+    periodStartDay: meta.periodStartDay ?? null,
+    resetsAt: meta.resetsAt ?? null,
+    fetchedAt,
+    catalogOk,
+    models,
+    totals,
+  }
+}
+
 /** One cached snapshot: when it was built, which account set it belongs to, and its value. */
 let cache = null
 
@@ -935,9 +1315,10 @@ let inFlight = null
  * @param accounts - the discovered accounts, primary first.
  * @param accountsReason - why the account list is empty, when it is.
  * @param accountsMessage - detail for `accountsReason`.
+ * @param options - `{ force: true }` bypasses the Console usage cache (manual refresh).
  * @returns the JSON payload.
  */
-async function buildState(accounts, accountsReason, accountsMessage) {
+async function buildState(accounts, accountsReason, accountsMessage, options = {}) {
   const quotaPromises = accounts.map((account) =>
     account.key === null || account.key === undefined
       ? Promise.resolve(unavailableQuota('key-missing', null))
@@ -976,6 +1357,17 @@ async function buildState(accounts, accountsReason, accountsMessage) {
   // month is used so retired models still clear at the next period.
   const periodStart = periodEstimated ? localMonthStart() : officialPeriodStart
   const allProviders = [...new Set(accounts.flatMap((account) => account.providers))]
+  // Official Console usage is fetched per account, in parallel with the local
+  // model-log scan. Each account uses its own billing period (the plans can
+  // reset on different days); failures never break the rest of the payload.
+  const consolePromise = Promise.all(accounts.map((account, index) => {
+    const meta = consolePeriodMeta(quotas[index])
+    if (account.key === null || account.key === undefined) {
+      return Promise.resolve(emptyConsoleUsage('key-missing', null, meta))
+    }
+    return fetchConsoleUsage(account, quotas[index], options?.force === true)
+      .catch((error) => emptyConsoleUsage('request-failed', messageOf(error), meta))
+  }))
   const models = await buildModelUsage(
     primaryAccount === null ? null : primaryAccount.key,
     periodStart,
@@ -998,6 +1390,11 @@ async function buildState(accounts, accountsReason, accountsMessage) {
     byProvider: {},
     byAccount: {},
   }))
+  const consoleBlocks = await consolePromise
+  const consoleByAccount = {}
+  accounts.forEach((account, index) => {
+    consoleByAccount[account.id] = consoleBlocks[index]
+  })
   // Reconcile the two independent sources: `tokens` is the all-history sum of
   // per-session counters, while `models` covers only requests inside the billing
   // period that resolve to a known model. Expose the split so the panel can show
@@ -1026,6 +1423,10 @@ async function buildState(accounts, accountsReason, accountsMessage) {
     quota,
     tokens,
     models,
+    consoleUsage: {
+      ok: accounts.length > 0 && consoleBlocks.every((block) => block.ok === true && block.stale !== true),
+      byAccount: consoleByAccount,
+    },
     period: { start: periodStart, resetsAt: quota?.monthly?.resetsAt ?? null, estimated: periodEstimated },
     account: { fingerprint: primary === null ? null : primary.fingerprint, keyPresent: primary !== null },
     accounts: accountViews,
@@ -1051,17 +1452,18 @@ async function buildState(accounts, accountsReason, accountsMessage) {
  * Serve the cached snapshot, rebuilding it when it is older than the TTL or the
  * credentials now name a different account set (multi-account following).
  * @param providerMap - credential reference -> provider ids, when known.
+ * @param options - `{ force: true }` bypasses the state and Console usage caches (manual refresh).
  * @returns the JSON payload.
  */
-async function getState(providerMap) {
+async function getState(providerMap, options = {}) {
   const { accounts, reason, message } = await readAccounts(providerMap)
   const signature = accounts.map((account) => account.fingerprint).join(',')
   const now = Date.now()
-  if (cache !== null && now - cache.at < CACHE_TTL_MS && cache.signature === signature) {
+  if (options?.force !== true && cache !== null && now - cache.at < CACHE_TTL_MS && cache.signature === signature) {
     return cache.value
   }
   if (inFlight !== null) return inFlight
-  inFlight = buildState(accounts, reason, message).finally(() => {
+  inFlight = buildState(accounts, reason, message, options).finally(() => {
     inFlight = null
   })
   return inFlight
@@ -1403,6 +1805,7 @@ async function refreshModels(ctx) {
   if (result === null) throw new Error('model list refresh did not settle')
   modelUsageCache = null
   catalogCache = null
+  consoleUsageCache.clear()
   return {
     ok: true,
     added: result.added,
@@ -1427,9 +1830,15 @@ export function apply(ctx) {
         path: '/api/dsh-usage/state',
         methods: ['GET', 'HEAD'],
         requestBody: 'buffered',
-        async fetch() {
+        async fetch(request) {
           try {
-            const state = await getState(resolveAccountProviders(ctx))
+            let force = false
+            try {
+              force = new URL(request.url, 'http://localhost').searchParams.get('refresh') === '1'
+            } catch {
+              force = false
+            }
+            const state = await getState(resolveAccountProviders(ctx), { force })
             return Response.json(state, { headers: { 'cache-control': 'no-store' } })
           } catch (error) {
             const message = messageOf(error)

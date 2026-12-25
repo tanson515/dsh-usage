@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Usage",
-    "description": "Shows OpenCode Go plan quota (rolling 5-hour, weekly, monthly), local token totals, cache hit rate, per-model usage and estimated cost, plus a one-click Go model list refresh that follows newly added or removed models. Follows the active API key automatically."
+    "description": "Shows OpenCode Go plan quota (rolling 5-hour, weekly, monthly), official OpenCode Console usage and cost by model (workspace-wide, covering every agent; the key needs usage:read), local token totals, and cache hit rate, plus a one-click Go model list refresh. Follows the active API key automatically."
   }
 }

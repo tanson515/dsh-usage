@@ -1,11 +1,12 @@
 /**
  * dsh-go-quota — Client half.
  *
- * Renders the Settings → Usage section: OpenCode Go plan quota, local token
- * totals with cache hit rate, day buckets, and the active account fingerprint.
- * Data comes from the Host half's `GET /api/dsh-usage/state`; this module owns no
- * network logic beyond that read, polls every 60 seconds while mounted, and
- * offers a manual refresh.
+ * Renders the Settings → Usage section: OpenCode Go plan quota, official
+ * Console usage by model for the active account, local token totals with
+ * cache hit rate, day buckets, and the active account fingerprint. Data comes
+ * from the Host half's `GET /api/dsh-usage/state`; this module owns no network
+ * logic beyond that read, polls every 60 seconds while mounted, and offers a
+ * manual refresh (which forces a fresh Console usage pull).
  *
  * React comes from the browser module table; no Harness client package is
  * required. Styling uses only `--dsw-alias-*` theme tokens.
@@ -27,7 +28,7 @@ window.__ModuleLoader__.load({
     const zh = {
       nav: '用量',
       title: '用量',
-      subtitle: 'OpenCode Go 套餐额度与本地 token 统计',
+      subtitle: 'OpenCode Go 套餐额度、官方 Console 模型用量与本地 token 统计',
       refresh: '刷新',
       refreshing: '刷新中…',
       loading: '正在读取用量…',
@@ -69,14 +70,7 @@ window.__ModuleLoader__.load({
       noteDayBucket: '按会话创建日归档（Asia/Shanghai）。',
       unavailable: '不可用',
       unknown: '—',
-      modelsTitle: '模型用量与费用',
       modelCol: '模型',
-      requestsCol: '请求',
-      costCol: '费用',
-      totalCostLabel: '合计',
-      noModels: '还没有可统计的模型请求',
-      otherModels: '其他模型（无官方价格）：',
-      modelPriceNote: '费用按 OpenCode Go 官方单价估算（未含时段倍率），数据来自本地会话日志。',
       refreshModels: '刷新模型清单',
       refreshingModels: '刷新中…',
       modelsUpdated: '模型清单已更新',
@@ -85,31 +79,42 @@ window.__ModuleLoader__.load({
       modelsFailed: '刷新模型清单失败',
       modelsExtraNote: '不在当前 DSH 内置目录中的新模型已放入独立路由：',
       modelsSkipped: '已跳过',
-      allModelsTitle: '全部模型额度消耗',
+      consoleTitle: '官方 Console 模型用量',
+      consoleCostCol: '官方费用',
+      consoleRequestsCol: '请求数',
       limitCol: '月额度',
-      usedCol: '本周期已用',
-      shareCol: '消耗占比',
+      shareCol: '折算占比',
+      consoleTotalLabel: '合计',
       freeLabel: '免费',
       retiredLabel: '已下架',
-      periodLabel: '本计费周期自',
-      noPeriod: '订阅周期未知（官方额度接口不可用）',
+      consoleEmpty: '本计费周期没有可计费的 Go 模型请求',
+      consoleUnavailable: '暂无此账号的官方用量数据',
+      consolePeriodNote: '本计费周期自',
+      consoleFallbackPeriod: '官方额度接口不可用，暂显示官方近 30 天（UTC 日）',
+      consoleSourceNote: '数据来自 OpenCode Console 官方用量导出（UTC 日粒度），覆盖该账号下所有成员与 agent；首日边界按 UTC 日近似，可能带来少量偏差。',
+      consoleShareNote: '折算占比 = 官方费用 ÷ 该模型月额度；合计为各模型折算占比之和，与顶部官方月额度口径基本一致（按 UTC 日取整可能差 1–2pp，官方额度以顶部为准）。',
+      consoleRetiredNote: '已下架或无当前月额度的模型照列官方费用，但不参与折算占比合计。',
+      consoleCatalogUnavailable: '官方模型目录暂不可用，无法显示月额度与折算占比。',
+      consoleStaleNote: '本次官方用量刷新失败，显示上一次成功的数据',
+      consoleForbidden: '该 API key 缺少 usage:read 权限。请在 OpenCode Console → API → 服务账号 → 对应账号 → 登录方式 → key 的 … → 编辑… → 自定义 中启用「用量：只读」（保留「模型：可调用」）并保存。',
+      consoleUnauthorized: 'API key 无效或已过期（HTTP 401）',
+      consoleRateLimited: '官方用量接口限流（HTTP 429），请稍后刷新',
+      consoleFailed: '官方 Console 用量读取失败',
+      tokensLocalNote: '本地统计只来自本机 DSH 会话（全部账号合计），不含其他 agent。',
       inPeriodScope: '本周期明细',
       outPeriodScope: '周期外/未计入明细',
       allScope: '全部历史',
-      scopeNote: '“全部历史”是本机所有会话的累计值；模型表只统计本计费周期内、且能归到具体模型的请求，所以两者本来就不相等，差额即周期外/未计入部分。',
-      retiredNote: '已下架模型只统计本计费周期内的请求；新一轮计费周期开始后，这些记录会自动清退，不跨周期保留。',
-      periodEstimatedLabel: '（官方接口不可用，按本地自然月估算）',
+      scopeNote: '“全部历史”是本机所有会话的累计值；“本周期明细”按主账号计费周期从本机日志归属，所以两者本来就不相等，差额即周期外/未计入部分。',
       accountsTitle: '账号',
-      accountSwitchHint: '切换账号可分别查看各套餐额度与模型用量；本地 token 统计为全部账号合计。',
+      accountSwitchHint: '切换账号可分别查看各套餐额度与官方 Console 模型用量；本地 token 统计为全部账号合计。',
       tokensAllAccounts: '全部账号合计',
-      modelsThisAccount: '本账号',
       noAccounts: '没有在 .credentials.yaml 里找到 OpenCode Go 的 key',
     }
 
     const en = {
       nav: 'Usage',
       title: 'Usage',
-      subtitle: 'OpenCode Go plan quota and local token statistics',
+      subtitle: 'OpenCode Go plan quota, official Console usage by model, and local token statistics',
       refresh: 'Refresh',
       refreshing: 'Refreshing…',
       loading: 'Reading usage…',
@@ -151,14 +156,7 @@ window.__ModuleLoader__.load({
       noteDayBucket: 'Grouped by session creation day (Asia/Shanghai).',
       unavailable: 'Unavailable',
       unknown: '—',
-      modelsTitle: 'Usage and cost by model',
       modelCol: 'Model',
-      requestsCol: 'Requests',
-      costCol: 'Cost',
-      totalCostLabel: 'Total',
-      noModels: 'No model requests on disk yet',
-      otherModels: 'Other models (no official price): ',
-      modelPriceNote: 'Cost estimated from the official OpenCode Go prices (time multipliers excluded), read from local session logs.',
       refreshModels: 'Refresh model list',
       refreshingModels: 'Refreshing…',
       modelsUpdated: 'Model list updated',
@@ -167,24 +165,35 @@ window.__ModuleLoader__.load({
       modelsFailed: 'Model list refresh failed',
       modelsExtraNote: 'New models outside the installed DSH catalog were added on separate routes:',
       modelsSkipped: 'Skipped',
-      allModelsTitle: 'Allowance used by model',
+      consoleTitle: 'Official Console usage by model',
+      consoleCostCol: 'Official cost',
+      consoleRequestsCol: 'Requests',
       limitCol: 'Monthly limit',
-      usedCol: 'Used this period',
-      shareCol: 'Consumed',
+      shareCol: 'Share of limit',
+      consoleTotalLabel: 'Total',
       freeLabel: 'Free',
       retiredLabel: 'retired',
-      periodLabel: 'Billing period since',
-      noPeriod: 'Subscription period unknown (official quota endpoint unavailable)',
+      consoleEmpty: 'No billable Go model usage in this billing period',
+      consoleUnavailable: 'No official usage data for this account yet',
+      consolePeriodNote: 'Billing period starts',
+      consoleFallbackPeriod: 'Official quota endpoint unavailable; showing the official last 30 days (UTC days)',
+      consoleSourceNote: 'Official OpenCode Console usage export (UTC-day granularity), covering every member and agent in this account. The first day is approximated by UTC day, so a small boundary difference is possible.',
+      consoleShareNote: 'Share of limit = official cost ÷ that model\'s monthly limit; the total is the sum of model shares and tracks the official monthly quota at the top (whole-day boundary may differ by 1–2pp; the official quota stays authoritative).',
+      consoleRetiredNote: 'Models retired or without a current monthly limit keep their official cost but are excluded from the share total.',
+      consoleCatalogUnavailable: 'The official model catalog is unavailable; monthly limits and shares cannot be shown.',
+      consoleStaleNote: 'Refreshing official usage failed; showing the last successful data',
+      consoleForbidden: 'This API key lacks usage:read. In OpenCode Console → API → Service accounts → this account → Sign-in methods → the key\'s … → Edit… → Custom, enable Usage: Read only (keep Models: Callable) and save.',
+      consoleUnauthorized: 'The API key is invalid or expired (HTTP 401)',
+      consoleRateLimited: 'Official usage endpoint is rate limited (HTTP 429); try again later',
+      consoleFailed: 'Could not read official Console usage',
+      tokensLocalNote: 'Local statistics count this machine\'s DSH sessions only (all accounts combined); other agents are not included.',
       inPeriodScope: 'In this period',
       outPeriodScope: 'Outside period / not itemized',
       allScope: 'All history',
-      scopeNote: '"All history" sums every session on this machine; the model table counts only requests inside the current billing period that resolve to a known model, so the two totals differ by the out-of-period remainder.',
-      retiredNote: 'Retired models show this period only. Once the next billing period starts those rows clear automatically and are not carried forward.',
-      periodEstimatedLabel: ' (official endpoint unavailable; estimated from the local month)',
+      scopeNote: '"All history" sums every session on this machine; "in this period" is attributed from local logs using the primary account\'s billing period, so the two totals differ by the out-of-period remainder.',
       accountsTitle: 'Accounts',
-      accountSwitchHint: 'Switch accounts to see each plan\'s own quota and model usage; local token totals cover every account.',
+      accountSwitchHint: 'Switch accounts to see each plan\'s own quota and official Console model usage; local token totals cover every account.',
       tokensAllAccounts: 'all accounts',
-      modelsThisAccount: 'this account',
       noAccounts: 'No OpenCode Go key found in .credentials.yaml',
     }
 
@@ -221,8 +230,18 @@ window.__ModuleLoader__.load({
     /** Dollar amount with enough precision for tiny model costs. */
     function formatCost(value) {
       if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+      if (value > 0 && value < 0.0001) return value.toFixed(6)
       if (value > 0 && value < 0.01) return value.toFixed(4)
       return value.toFixed(2)
+    }
+
+    /** Allowance share with enough precision for very small model costs. */
+    function formatShare(value) {
+      if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+      if (value === 0) return '0%'
+      if (value < 0.01) return `${value.toFixed(4)}%`
+      if (value < 1) return `${value.toFixed(3)}%`
+      return `${value.toFixed(2)}%`
     }
 
     /** Localized reset time; the caller supplies the active language tag. */
@@ -327,12 +346,12 @@ window.__ModuleLoader__.load({
 .dsh-usage-rateLabel { font-size: 12.5px; color: var(--dsw-alias-label-secondary); }
 .dsh-usage-table { display: flex; flex-direction: column; font-size: 12px; }
 .dsh-usage-tr { display: grid; grid-template-columns: 1.1fr 1fr 1fr 1fr 0.8fr; gap: 8px; padding: 6px 8px; border-radius: 6px; }
-.dsh-usage-tr.dsh-usage-tr6 { grid-template-columns: 1.7fr 0.7fr 1fr 1fr 1fr 0.9fr; }
-.dsh-usage-tr.dsh-usage-tr-allowance { grid-template-columns: 1.8fr 0.8fr 0.9fr 0.8fr 1.2fr; }
+.dsh-usage-tr.dsh-usage-tr-console { grid-template-columns: 1.55fr 0.62fr 0.78fr 0.7fr 0.52fr 1fr; }
 .dsh-usage-trackWrap { display: flex; align-items: center; }
 .dsh-usage-tr.dsh-usage-th { color: var(--dsw-alias-label-tertiary); font-size: 11.5px; }
 .dsh-usage-tr.dsh-usage-td { color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; align-items: center; }
 .dsh-usage-tr.dsh-usage-td:nth-child(odd) { background: var(--dsw-alias-bg-layer-1); }
+.dsh-usage-tr.dsh-usage-td.dsh-usage-totalRow { background: transparent; color: var(--dsw-alias-label-primary); font-weight: 600; border-top: 1px solid var(--dsw-alias-border-l2); border-radius: 0; }
 .dsh-usage-error { border-radius: 8px; padding: 9px 12px; font-size: 12px; background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-state-error-primary); color: var(--dsw-alias-label-primary); }
 .dsh-usage-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: var(--dsw-alias-label-primary); }
 .dsh-usage-account { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -386,30 +405,24 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** One model row: name, requests, input, output, cache read, cost. */
-    function ModelRow(props) {
-      const { row } = props
-      return h('div', { className: 'dsh-usage-tr dsh-usage-tr6 dsh-usage-td' },
-        h('span', { title: `${row.provider}/${row.model}` }, row.name ?? row.model),
-        h('span', null, exactNumber.format(typeof row.requests === 'number' ? row.requests : 0)),
-        h('span', { title: exactTokens(row.inputTokens) }, formatTokens(row.inputTokens)),
-        h('span', { title: exactTokens(row.outputTokens) }, formatTokens(row.outputTokens)),
-        h('span', { title: exactTokens(row.cacheReadTokens) }, formatTokens(row.cacheReadTokens)),
-        h('span', null, row.cost === null ? '—' : `$${formatCost(row.cost)}`),
-      )
-    }
-
-    /** One catalog model with its monthly allowance and consumed share. */
-    function AllModelRow(props) {
+    /** One Go model row backed by official Console usage data. */
+    function ConsoleModelRow(props) {
       const { model, t } = props
       const percent = typeof model.usedPercent === 'number' ? model.usedPercent : null
       const retired = model.retired === true
-      return h('div', { className: 'dsh-usage-tr dsh-usage-tr-allowance dsh-usage-td' },
-        h('span', { title: retired ? `${model.id} · ${t('retiredLabel')}` : model.id },
-          retired ? `${model.name ?? model.id} · ${t('retiredLabel')}` : (model.name ?? model.id)),
-        h('span', null, retired ? '—' : (model.free === true ? t('freeLabel') : `$${formatCost(model.monthlyLimit)}`)),
-        h('span', null, typeof model.usedCost === 'number' ? `$${formatCost(model.usedCost)}` : '—'),
-        h('span', null, percent === null ? '—' : `${percent.toFixed(2)}%`),
+      const free = model.free === true
+      const limitLabel = retired || model.monthlyLimit === null
+        ? '—'
+        : (free ? t('freeLabel') : `$${formatCost(model.monthlyLimit)}`)
+      return h('div', { className: 'dsh-usage-tr dsh-usage-tr-console dsh-usage-td' },
+        h('span', {
+          title: `${model.id} · ${exactNumber.format(typeof model.requests === 'number' ? model.requests : 0)} ${t('consoleRequestsCol')}`
+            + ` · ${exactTokens(model.inputTokens)}/${exactTokens(model.outputTokens)}/${exactTokens(model.cacheReadTokens)}`,
+        }, retired ? `${model.name ?? model.id} · ${t('retiredLabel')}` : (model.name ?? model.id)),
+        h('span', null, limitLabel),
+        h('span', null, `$${formatCost(model.costUsd)}`),
+        h('span', null, percent === null ? '—' : formatShare(percent)),
+        h('span', null, exactNumber.format(typeof model.requests === 'number' ? model.requests : 0)),
         h('span', { className: 'dsh-usage-trackWrap' },
           h('div', { className: 'dsh-usage-track', style: { flex: '1 1 auto' } },
             h('div', {
@@ -447,7 +460,7 @@ window.__ModuleLoader__.load({
       const load = React.useCallback(async (manual) => {
         if (manual) setRefreshing(true)
         try {
-          const response = await fetch('/api/dsh-usage/state', {
+          const response = await fetch(manual ? '/api/dsh-usage/state?refresh=1' : '/api/dsh-usage/state', {
             headers: { accept: 'application/json' },
             cache: 'no-store',
           })
@@ -615,104 +628,80 @@ window.__ModuleLoader__.load({
         ),
       )
 
-      // Billing period label, shared by the model card and the allowance card.
-      const period = payload?.period ?? null
-      const periodLabel = (() => {
-        if (period === null || typeof period.start !== 'number') return null
-        try {
-          return new Intl.DateTimeFormat(language, { year: 'numeric', month: 'short', day: 'numeric' }).format(new Date(period.start))
-        } catch {
-          return new Date(period.start).toISOString().slice(0, 10)
+      // Official Console usage by model for the active account. The export is
+      // workspace-wide (every agent) and the Host filters it to this account's
+      // own billing period by UTC day; local log estimates are not shown.
+      const consoleRoot = payload?.consoleUsage ?? null
+      const consoleBlock = activeAccount === null
+        ? null
+        : (consoleRoot?.byAccount?.[activeAccount.id] ?? null)
+      const consoleBody = []
+      const consoleErrorText = (block) => {
+        if (block === null || typeof block !== 'object') return t('consoleUnavailable')
+        if (block.error === 'forbidden') {
+          return `${t('consoleForbidden')}${typeof block.message === 'string' ? ` (${block.message})` : ''}`
         }
-      })()
-
-      // Model usage/cost card, narrowed to the selected account. A plan can
-      // cover several per-protocol routes, so the host merges them per account.
-      const modelsRoot = payload?.models ?? null
-      const accountModels = activeAccount === null ? undefined : modelsRoot?.byAccount?.[activeAccount.id]
-      const models = accountModels === undefined || modelsRoot === null
-        ? modelsRoot
-        : { ...modelsRoot, ...accountModels }
-      const modelBody = []
-      if (models !== null && models.ok === true) {
-        const rows = Array.isArray(models.rows) ? models.rows : []
-        const otherRows = Array.isArray(models.otherRows) ? models.otherRows : []
-        if (rows.length === 0 && otherRows.length === 0) {
-          modelBody.push(h('div', { className: 'dsh-usage-cardMeta', key: 'empty' }, t('noModels')))
+        if (block.error === 'unauthorized') return t('consoleUnauthorized')
+        if (block.error === 'rate-limited') return t('consoleRateLimited')
+        if (typeof block.message === 'string' && block.message.length > 0) {
+          return `${t('consoleFailed')}: ${block.message}`
+        }
+        return t('consoleFailed')
+      }
+      if (consoleBlock === null) {
+        consoleBody.push(h('div', { className: 'dsh-usage-cardMeta', key: 'unavailable' }, t('consoleUnavailable')))
+      } else if (consoleBlock.ok === true) {
+        const consoleModels = Array.isArray(consoleBlock.models) ? consoleBlock.models : []
+        const consoleTotals = consoleBlock.totals ?? {}
+        if (consoleBlock.stale === true) {
+          consoleBody.push(h('div', { className: 'dsh-usage-error', key: 'stale' },
+            `${t('consoleStaleNote')}${typeof consoleBlock.message === 'string' ? ` (${consoleBlock.message})` : ''}`))
+        }
+        if (consoleModels.length === 0) {
+          consoleBody.push(h('div', { className: 'dsh-usage-cardMeta', key: 'empty' }, t('consoleEmpty')))
         } else {
-          modelBody.push(
+          consoleBody.push(
             h('div', { className: 'dsh-usage-table', key: 'table' },
-              h('div', { className: 'dsh-usage-tr dsh-usage-tr6 dsh-usage-th' },
+              h('div', { className: 'dsh-usage-tr dsh-usage-tr-console dsh-usage-th' },
                 h('span', null, t('modelCol')),
-                h('span', null, t('requestsCol')),
-                h('span', null, t('inputCol')),
-                h('span', null, t('outputCol')),
-                h('span', null, t('cacheReadCol')),
-                h('span', null, t('costCol')),
+                h('span', null, t('limitCol')),
+                h('span', null, t('consoleCostCol')),
+                h('span', null, t('shareCol')),
+                h('span', null, t('consoleRequestsCol')),
+                h('span', null, ''),
               ),
-              ...rows.map((row) => h(ModelRow, { key: `${row.provider}|${row.model}`, row })),
-              // Catalog-less models stay listed: their tokens are real even when
-              // no current price exists, and hiding them breaks the bill.
-              ...otherRows.map((row) => h(ModelRow, { key: `other|${row.provider}|${row.model}`, row })),
+              ...consoleModels.map((model) => h(ConsoleModelRow, { key: model.id, model, t })),
+              h('div', { className: 'dsh-usage-tr dsh-usage-tr-console dsh-usage-td dsh-usage-totalRow' },
+                h('span', null, t('consoleTotalLabel')),
+                h('span', null, '—'),
+                h('span', null, `$${formatCost(typeof consoleTotals.costUsd === 'number' ? consoleTotals.costUsd : 0)}`),
+                h('span', null, formatShare(typeof consoleTotals.normalizedPercent === 'number' ? consoleTotals.normalizedPercent : null)),
+                h('span', null, exactNumber.format(typeof consoleTotals.requests === 'number' ? consoleTotals.requests : 0)),
+                h('span', null, ''),
+              ),
             ),
           )
         }
-        if (otherRows.length > 0) {
-          const otherTokens = otherRows.reduce(
-            (sum, row) => sum + (row.inputTokens ?? 0) + (row.outputTokens ?? 0) + (row.cacheReadTokens ?? 0),
-            0,
-          )
-          modelBody.push(h('div', { className: 'dsh-usage-cardMeta', key: 'other' },
-            `${t('otherModels')}${otherRows.length} · ${formatTokens(otherTokens)} tokens`))
+        if (consoleModels.some((model) => model.retired === true)) {
+          consoleBody.push(h('div', { className: 'dsh-usage-cardMeta', key: 'retiredNote' }, t('consoleRetiredNote')))
         }
-        modelBody.push(h('div', { className: 'dsh-usage-cardMeta', key: 'meta' },
-          `${t('totalCostLabel')}: $${formatCost(models.totalCost)} · ${t('modelPriceNote')}`))
-        if (periodLabel !== null) {
-          modelBody.push(h('div', { className: 'dsh-usage-cardMeta', key: 'period' },
-            `${t('periodLabel')} ${periodLabel}`))
+        if (consoleBlock.catalogOk === false) {
+          consoleBody.push(h('div', { className: 'dsh-usage-cardMeta', key: 'catalogNote' }, t('consoleCatalogUnavailable')))
         }
-      } else {
-        modelBody.push(h('div', { className: 'dsh-usage-error', key: 'unavailable' },
-          models?.message ?? t('unavailable')))
-      }
-      children.push(
-        h('section', { className: 'dsh-usage-card', key: 'models' },
-          h('div', { className: 'dsh-usage-cardTitle' },
-            activeAccount === null ? t('modelsTitle') : `${t('modelsTitle')} · ${t('modelsThisAccount')}`),
-          ...modelBody,
-        ),
-      )
-
-      // All-model allowance card.
-      const allModels = Array.isArray(models?.allModels) ? models.allModels : []
-      const allowanceBody = []
-      if (allModels.length === 0) {
-        allowanceBody.push(h('div', { className: 'dsh-usage-cardMeta', key: 'empty' }, t('noModels')))
-      } else {
-        allowanceBody.push(
-          h('div', { className: 'dsh-usage-table', key: 'table' },
-            h('div', { className: 'dsh-usage-tr dsh-usage-tr-allowance dsh-usage-th' },
-              h('span', null, t('modelCol')),
-              h('span', null, t('limitCol')),
-              h('span', null, t('usedCol')),
-              h('span', null, t('shareCol')),
-              h('span', null, ''),
-            ),
-            ...allModels.map((model) => h(AllModelRow, { key: model.id, model, t })),
-          ),
+        consoleBody.push(
+          h('div', { className: 'dsh-usage-cardMeta', key: 'period' },
+            consoleBlock.mode === 'period' && typeof consoleBlock.periodStartDay === 'string'
+              ? `${t('consolePeriodNote')} ${consoleBlock.periodStartDay} (UTC) · ${t('consoleSourceNote')}`
+              : `${t('consoleFallbackPeriod')} · ${t('consoleSourceNote')}`),
+          h('div', { className: 'dsh-usage-cardMeta', key: 'shareNote' }, t('consoleShareNote')),
         )
-        allowanceBody.push(h('div', { className: 'dsh-usage-cardMeta', key: 'period' },
-          periodLabel === null
-            ? t('noPeriod')
-            : `${t('periodLabel')} ${periodLabel}${period.estimated === true ? t('periodEstimatedLabel') : ''} · ${t('modelPriceNote')}`))
-        if (allModels.some((model) => model.retired === true)) {
-          allowanceBody.push(h('div', { className: 'dsh-usage-cardMeta', key: 'retiredNote' }, t('retiredNote')))
-        }
+      } else {
+        consoleBody.push(h('div', { className: 'dsh-usage-error', key: 'unavailable' }, consoleErrorText(consoleBlock)))
       }
       children.push(
-        h('section', { className: 'dsh-usage-card', key: 'all-models' },
-          h('div', { className: 'dsh-usage-cardTitle' }, t('allModelsTitle')),
-          ...allowanceBody,
+        h('section', { className: 'dsh-usage-card', key: 'console' },
+          h('div', { className: 'dsh-usage-cardTitle' }, t('consoleTitle')),
+          ...consoleBody,
         ),
       )
 
@@ -745,6 +734,7 @@ window.__ModuleLoader__.load({
           ),
           h('div', { className: 'dsh-usage-cardMeta', key: 'meta' },
             `${t('sessions')}: ${typeof tokens.sessions === 'number' ? tokens.sessions : 0}`),
+          h('div', { className: 'dsh-usage-cardMeta', key: 'localNote' }, t('tokensLocalNote')),
           ...(tokens.detail !== undefined && tokens.beyondPeriod !== undefined
             ? [
                 h('div', { className: 'dsh-usage-cardMeta', key: 'scope' },

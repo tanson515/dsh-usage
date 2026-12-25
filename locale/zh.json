@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "用量",
-    "description": "统一展示 OpenCode Go 官方套餐额度（滚动 5 小时 / 每周 / 每月）、本地 token 总量、缓存命中率、各模型用量与费用估算；并可一键刷新 Go 模型清单（新模型上线、旧模型下架自动同步）。换 key 后自动跟随新账号。"
+    "description": "统一展示 OpenCode Go 官方套餐额度（滚动 5 小时 / 每周 / 每月）、官方 Console 各模型用量与官方费用（覆盖同一账号下所有 agent，需 key 有 usage:read）、本地 token 总量、缓存命中率；并可一键刷新 Go 模型清单。换 key 后自动跟随新账号。"
   }
 }
