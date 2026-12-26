@@ -1,5 +1,7 @@
 # dsh-go-quota
 
+简体中文 | [English](README.en.md)
+
 OpenCode Go 套餐用量面板，DeepSeek Harness（DSH）插件。在 **设置 → 用量** 里一次性看到：
 
 - **OpenCode Go 官方额度**：滚动 5 小时 / 每周 / 每月三个窗口的已用百分比、重置时间、限流状态；
@@ -82,3 +84,7 @@ Host 半边只用 Node 内置模块，无第三方依赖；Client 半边从浏�
 ## License
 
 MIT © 2026 tanson515
+
+## 文档变更记录
+
+- 2026-12-26：新增完整英文版 [README.en.md](README.en.md) 与顶部语言切换；GitHub Release v1.2.2 发布说明与仓库简介同步改为中英双语。功能与已发布 npm 包（1.2.2）不变。依据：老板 2026-12-26「github上需要写中英文双版面的说明」。
