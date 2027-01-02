@@ -1,8 +1,11 @@
 {
   "name": "dsh-go-quota",
-  "version": "1.2.2",
-  "description": "Settings → Usage panel for DeepSeek Harness: OpenCode Go plan quota (rolling 5-hour / weekly / monthly), multi-account switching with per-account quota and official OpenCode Console usage by model, local token totals, cache hit rate, and one-click Go model list refresh that stays compatible with DSH 0.3. The official model-usage card requires a Go API key with usage:read.",
+  "version": "1.3.0",
+  "description": "Settings → Usage panel for DeepSeek Harness: OpenCode Go plan quota (rolling 5-hour / weekly / monthly), multi-account switching with per-account quota and official OpenCode Console usage by model, local token totals, cache hit rate, and one-click Go model list refresh that copies one official catalog to every plan's routes without probing each plan. The official model-usage card requires a Go API key with usage:read.",
   "type": "module",
+  "scripts": {
+    "test": "node --test"
+  },
   "license": "MIT",
   "engines": {
     "dsh": ">=0.2.3"

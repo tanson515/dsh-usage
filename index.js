@@ -17,9 +17,12 @@
  *         allowance card now reads this instead of local estimates.
  *
  *  - `POST /api/dsh-usage/refresh-models` — pull the current official Go model
- *    catalog and rewrite the `llm-pi-ai` profile config through the Config
+ *    catalog once and rewrite the `llm-pi-ai` profile config through the Config
  *    Editor, so newly listed models appear and removed ones disappear without
- *    hand-editing `cordis.patch.yml`.
+ *    hand-editing `cordis.patch.yml`. The primary plan keeps the
+ *    `opencode-go` + `opencode-go-extra-*` split; every numbered plan in
+ *    `.credentials.yaml` receives the same protocol-grouped list copied onto
+ *    its own four routes (missing routes are created, never probed per plan).
  *
  * The API key is re-read on every refresh, so replacing it in
  * `.credentials.yaml` is followed without restarting the Host. The key itself
@@ -77,6 +80,26 @@ const EXTRA_ROUTE_PREFIX = 'opencode-go-extra-'
 
 /** Display-name prefix that marks a plug-in-managed extra route. */
 const EXTRA_DISPLAY_PREFIX = 'OpenCode Go · extra'
+
+/** Credential reference pattern for numbered (non-primary) OpenCode Go plans. */
+const PLAN_REF_PATTERN = /^OPENCODE_GO_API_KEY_(\d+)$/
+
+/**
+ * Wire protocols a numbered plan's routes can serve, in creation order.
+ * `label` builds the display name; `baseURL` is only the last-resort default
+ * when the profile has no existing Go route of the same protocol to copy from.
+ * Note: the official catalog's `messages` base_url ends with `/v1`, while the
+ * pi-ai anthropic-messages route (and the profile's opencode-go-N-anthropic
+ * routes) use the root without `/v1`.
+ */
+const PLAN_PROTOCOLS = Object.freeze([
+  Object.freeze({ api: 'openai-completions', suffix: '', label: 'Chat', baseURL: 'https://opencode.ai/inference/go/openai/v1' }),
+  Object.freeze({ api: 'openai-responses', suffix: '-responses', label: 'Responses', baseURL: 'https://opencode.ai/inference/go/openai/v1' }),
+  Object.freeze({ api: 'anthropic-messages', suffix: '-anthropic', label: 'Qwen', baseURL: 'https://opencode.ai/inference/go/anthropic' }),
+  Object.freeze({ api: 'google-generative-ai', suffix: '-gemini', label: 'Gemini', baseURL: 'https://opencode.ai/inference/go/google/v1beta' }),
+])
+
+const PLAN_PROTOCOL_BY_API = new Map(PLAN_PROTOCOLS.map((protocol) => [protocol.api, protocol]))
 
 /** Thinking levels accepted by the pi-ai `reasoningEfforts` model field. */
 const GO_REASONING_LEVELS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
@@ -1502,7 +1525,11 @@ function goModelInput(model) {
   return input.length > 0 ? input : undefined
 }
 
-/** Selectable reasoning levels derived from the official Go catalog capabilities. */
+/**
+ * Selectable reasoning levels derived from the official Go catalog capabilities.
+ * DSH rejects a `reasoningEfforts` map that declares no level beyond `off`;
+ * such a model is treated as non-reasoning and the field is omitted instead.
+ */
 function goModelReasoningEfforts(model) {
   const reasoning = model?.capabilities?.reasoning
   if (reasoning?.supported !== true) return undefined
@@ -1511,7 +1538,7 @@ function goModelReasoningEfforts(model) {
   for (const level of Array.isArray(reasoning.effort) ? reasoning.effort : []) {
     if (GO_REASONING_LEVELS.has(level)) efforts[level] = level
   }
-  return Object.keys(efforts).length > 0 ? efforts : undefined
+  return Object.keys(efforts).some((level) => level !== 'off') ? efforts : undefined
 }
 
 /** Fetch and shape the official Go catalog for config writing. */
@@ -1616,11 +1643,18 @@ function catalogModelEntry(model) {
 }
 
 /** Fields written under an extra route, which has no installed catalog entry to inherit from. */
-function extraModelEntry(model) {
+function fullModelEntry(model) {
   const entry = catalogModelEntry(model)
-  if (model.input !== undefined) entry.input = model.input
-  if (model.reasoningEfforts !== undefined) entry.reasoningEfforts = model.reasoningEfforts
+  // Fresh objects per entry: routes share the one catalog, not object
+  // references, so the profile YAML does not fill up with anchors/aliases.
+  if (model.input !== undefined) entry.input = [...model.input]
+  if (model.reasoningEfforts !== undefined) entry.reasoningEfforts = { ...model.reasoningEfforts }
   return entry
+}
+
+/** Fields written under an extra route, which has no installed catalog entry to inherit from. */
+function extraModelEntry(model) {
+  return fullModelEntry(model)
 }
 
 /** Provider id of the extra route for one wire protocol. */
@@ -1658,6 +1692,155 @@ function buildExtraRouteProfile(api, baseURL, models) {
 }
 
 /**
+ * Split the one official catalog into per-protocol groups for numbered plans.
+ * Models whose wire protocol cannot be determined cannot be placed on a plan
+ * route and are returned as skipped entries instead of being dropped silently.
+ * @param goModels - shaped official catalog entries (with `api`/`baseURL`).
+ * @returns protocol api -> models, plus the unroutable models.
+ */
+function planProtocolGroups(goModels) {
+  const groups = new Map()
+  const unreachable = []
+  for (const model of goModels) {
+    const protocol = typeof model?.api === 'string' ? PLAN_PROTOCOL_BY_API.get(model.api) : undefined
+    if (protocol === undefined || typeof model.baseURL !== 'string' || model.baseURL.length === 0) {
+      unreachable.push({ id: model.id, reason: 'protocol-unknown' })
+      continue
+    }
+    const list = groups.get(model.api)
+    if (list === undefined) groups.set(model.api, [model])
+    else list.push(model)
+  }
+  return { groups, unreachable }
+}
+
+/**
+ * Copy the one protocol-grouped catalog onto every numbered plan's routes.
+ *
+ * Existing routes keep their display name, protocol, endpoint, headers and any
+ * other fields; only `models` is replaced. A plan that appears in credentials
+ * without any route, or a missing protocol route when that protocol has
+ * models, gets its route created from the shared template. Conflicts are never
+ * overwritten: they surface as warnings and skipped models for the panel.
+ * @param providers - provider map (mutated in place; caller owns this copy).
+ * @param groups - protocol api -> shaped official models.
+ * @param unreachable - models without a usable wire protocol.
+ * @param accounts - credentials accounts from `readAccounts()`.
+ * @returns per-plan summaries, created route ids, warnings and skipped models.
+ */
+function applyPlanModelLists(providers, groups, unreachable, accounts) {
+  const plans = []
+  const created = []
+  const warnings = []
+  const skipped = []
+  for (const account of accounts) {
+    const match = typeof account?.ref === 'string' ? PLAN_REF_PATTERN.exec(account.ref) : null
+    if (match === null) continue
+    const ordinal = match[1]
+    const planId = account.id
+
+    // What this plan serves before the edit, so added/removed are plan-wide.
+    const beforeRoutes = new Map()
+    const before = new Set()
+    for (const [id, profile] of Object.entries(providers)) {
+      if (profile === null || typeof profile !== 'object' || profile.apiKeyEnv !== account.ref) continue
+      const ids = Array.isArray(profile.models)
+        ? profile.models.map((model) => model?.id).filter((modelId) => typeof modelId === 'string')
+        : []
+      beforeRoutes.set(id, ids)
+      for (const modelId of ids) before.add(modelId)
+    }
+
+    const routes = []
+    const planCreated = []
+    const planWarnings = []
+    const planSkipped = []
+    const served = new Set()
+    for (const model of unreachable) planSkipped.push({ id: model.id, reason: model.reason })
+
+    for (const protocol of PLAN_PROTOCOLS) {
+      const models = groups.get(protocol.api) ?? []
+      const ownedIds = Object.keys(providers).filter((id) => {
+        const profile = providers[id]
+        return profile !== null && typeof profile === 'object'
+          && profile.apiKeyEnv === account.ref
+          && profile.api === protocol.api
+      })
+      if (ownedIds.length === 0) {
+        if (models.length === 0) continue
+        const routeId = `opencode-go-${ordinal}${protocol.suffix}`
+        if (Object.prototype.hasOwnProperty.call(providers, routeId)) {
+          // The conventional id belongs to a different route; never overwrite it.
+          planWarnings.push({ plan: planId, route: routeId, api: protocol.api, reason: 'route-id-in-use' })
+          for (const model of models) planSkipped.push({ id: model.id, reason: 'route-missing' })
+          continue
+        }
+        const profile = {
+          displayName: `OpenCode Go ${ordinal} · ${protocol.label}`,
+          apiKeyEnv: account.ref,
+          api: protocol.api,
+          baseURL: protocol.baseURL,
+          headers: { 'x-opencode-session': `dsh-opencode-go-${ordinal}${protocol.suffix}` },
+          models: models.map(fullModelEntry),
+        }
+        providers[routeId] = profile
+        planCreated.push(routeId)
+        created.push(routeId)
+        routes.push({ id: routeId, api: protocol.api, models: models.map((model) => model.id) })
+        for (const model of models) served.add(model.id)
+        continue
+      }
+      if (models.length === 0) {
+        // DSH rejects a declared route whose `models` list is empty. With the
+        // whole protocol gone, the only valid configuration is removing it.
+        for (const id of ownedIds) {
+          delete providers[id]
+          planWarnings.push({ plan: planId, route: id, api: protocol.api, reason: 'protocol-empty' })
+        }
+        continue
+      }
+      for (const id of ownedIds) {
+        providers[id] = { ...providers[id], models: models.map(fullModelEntry) }
+        routes.push({ id, api: protocol.api, models: models.map((model) => model.id) })
+      }
+      for (const model of models) served.add(model.id)
+    }
+
+    // Routes of an unsupported protocol are left untouched and reported.
+    const after = new Set(served)
+    for (const [id, ids] of beforeRoutes) {
+      const profile = providers[id]
+      if (profile === null || typeof profile !== 'object') continue
+      if (typeof profile.api === 'string' && PLAN_PROTOCOL_BY_API.has(profile.api)) continue
+      for (const modelId of ids) after.add(modelId)
+      planWarnings.push({
+        plan: planId,
+        route: id,
+        api: typeof profile.api === 'string' ? profile.api : null,
+        reason: 'protocol-unsupported',
+      })
+    }
+
+    for (const warning of planWarnings) warnings.push(warning)
+    const taggedSkips = planSkipped.map((item) => ({ ...item, plan: planId }))
+    for (const item of taggedSkips) skipped.push(item)
+    plans.push({
+      id: planId,
+      ref: account.ref,
+      label: `OpenCode Go ${ordinal}`,
+      total: after.size,
+      added: [...after].filter((id) => !before.has(id)),
+      removed: [...before].filter((id) => !after.has(id)),
+      routes,
+      created: planCreated,
+      warnings: planWarnings,
+      skipped: planSkipped,
+    })
+  }
+  return { plans, created, warnings, skipped }
+}
+
+/**
  * Refresh the Go (and optional Zen-free) model list inside the `llm-pi-ai`
  * profile config through the Config Editor, which validates the candidate,
  * writes the profile patch atomically, and reloads the plugin.
@@ -1667,6 +1850,10 @@ function buildExtraRouteProfile(api, baseURL, models) {
  * has four). Such models are put on plugin-managed extra routes that declare
  * the protocol and endpoint the official catalog reports instead; when DSH
  * later learns them, a refresh moves them back and drops the extra route.
+ *
+ * The catalog is fetched once. Every numbered plan present in the credentials
+ * file receives the same protocol-grouped list on its own routes by copying
+ * it — no per-plan requests, probes or trial calls.
  * @param ctx - plugin context.
  * @returns the refresh summary.
  */
@@ -1691,6 +1878,7 @@ async function refreshModels(ctx) {
   const [goModels, zenFree] = await Promise.all([fetchGoModels(key), fetchZenFreeModels()])
   const installed = await readInstalledGoModelIds(ctx)
   const supportedProtocols = new Set(Object.values(GO_API_FOR_PROTOCOL))
+  const planCatalog = planProtocolGroups(goModels)
   const forcedExtra = new Set()
   const preSkipped = new Map()
 
@@ -1777,12 +1965,16 @@ async function refreshModels(ctx) {
         if (zenProfile !== undefined && zenFree.length > 0) {
           providers[ZEN_PROVIDER_ID] = { ...zenProfile, models: zenFree }
         }
+        const planOutcome = applyPlanModelLists(providers, planCatalog.groups, planCatalog.unreachable, accounts)
         outcome = {
           added: [...served].filter((id) => !before.has(id)),
           removed: [...before].filter((id) => !served.has(id)),
           total: served.size,
           extras,
-          skipped: [...skipped],
+          skipped: [...skipped, ...planOutcome.skipped],
+          plans: planOutcome.plans,
+          created: planOutcome.created,
+          warnings: planOutcome.warnings,
         }
         return { ...(current ?? {}), providers }
       })
@@ -1814,6 +2006,9 @@ async function refreshModels(ctx) {
     zenFree: zenFree.length,
     extras: result.extras,
     skipped: result.skipped,
+    plans: result.plans,
+    created: result.created,
+    warnings: result.warnings,
     at: Date.now(),
   }
 }
@@ -1885,4 +2080,22 @@ export function apply(ctx) {
       }),
     'dsh-go-quota: POST /api/dsh-usage/refresh-models',
   )
+}
+
+/**
+ * Internal helpers exposed for the zero-dependency test suite. Not part of the
+ * plugin's public API and never registered on the Host.
+ */
+export const __testing = {
+  refreshModels,
+  fetchGoModels,
+  goModelProtocol,
+  goModelReasoningEfforts,
+  fullModelEntry,
+  planProtocolGroups,
+  applyPlanModelLists,
+  readAccounts,
+  resolveAccountProviders,
+  collectProviderProfiles,
+  PLAN_PROTOCOLS,
 }

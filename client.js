@@ -79,6 +79,10 @@ window.__ModuleLoader__.load({
       modelsFailed: '刷新模型清单失败',
       modelsExtraNote: '不在当前 DSH 内置目录中的新模型已放入独立路由：',
       modelsSkipped: '已跳过',
+      modelsPlansNote: '已按同一份官方目录同步各套餐：',
+      modelsPlanModels: '模型',
+      modelsPlanCreated: '补齐路由',
+      modelsWarnings: '提示',
       consoleTitle: '官方 Console 模型用量',
       consoleCostCol: '官方费用',
       consoleRequestsCol: '请求数',
@@ -165,6 +169,10 @@ window.__ModuleLoader__.load({
       modelsFailed: 'Model list refresh failed',
       modelsExtraNote: 'New models outside the installed DSH catalog were added on separate routes:',
       modelsSkipped: 'Skipped',
+      modelsPlansNote: 'Synced every plan from the same official catalog:',
+      modelsPlanModels: 'models',
+      modelsPlanCreated: 'created routes',
+      modelsWarnings: 'Warnings',
       consoleTitle: 'Official Console usage by model',
       consoleCostCol: 'Official cost',
       consoleRequestsCol: 'Requests',
@@ -508,6 +516,8 @@ window.__ModuleLoader__.load({
               total: typeof body.total === 'number' ? body.total : 0,
               extras: Array.isArray(body.extras) ? body.extras : [],
               skipped: Array.isArray(body.skipped) ? body.skipped : [],
+              plans: Array.isArray(body.plans) ? body.plans : [],
+              warnings: Array.isArray(body.warnings) ? body.warnings : [],
             })
             // Give the Config Editor's reload a moment, then re-read the state.
             window.setTimeout(() => void load(true), 1500)
@@ -574,6 +584,23 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dsh-usage-note', key: 'models-result' },
               `${t('modelsUpdated')}: ${t('modelsAdded')} +${modelsResult.added.length}, ${t('modelsRemoved')} -${modelsResult.removed.length}, ${modelsResult.total}`),
           )
+          const plans = Array.isArray(modelsResult.plans) ? modelsResult.plans : []
+          if (plans.length > 0) {
+            const summary = plans.map((plan) => {
+              const label = typeof plan.label === 'string' && plan.label.length > 0 ? plan.label : plan.id
+              const added = Array.isArray(plan.added) ? plan.added.length : 0
+              const removed = Array.isArray(plan.removed) ? plan.removed.length : 0
+              const total = typeof plan.total === 'number' ? plan.total : 0
+              const created = Array.isArray(plan.created) && plan.created.length > 0
+                ? `, ${t('modelsPlanCreated')} ${plan.created.join(', ')}`
+                : ''
+              return `${label} (${t('modelsPlanModels')} ${total}, ${t('modelsAdded')} +${added}, ${t('modelsRemoved')} -${removed}${created})`
+            }).join('; ')
+            children.push(
+              h('div', { className: 'dsh-usage-note', key: 'models-plans' },
+                `${t('modelsPlansNote')} ${summary}`),
+            )
+          }
           const extras = Array.isArray(modelsResult.extras) ? modelsResult.extras : []
           if (extras.length > 0) {
             children.push(
@@ -585,7 +612,14 @@ window.__ModuleLoader__.load({
           if (skipped.length > 0) {
             children.push(
               h('div', { className: 'dsh-usage-note', key: 'models-skipped' },
-                `${t('modelsSkipped')}: ${skipped.map((item) => `${item.id} (${item.reason})`).join(', ')}`),
+                `${t('modelsSkipped')}: ${skipped.map((item) => `${typeof item.plan === 'string' ? `${item.plan}: ` : ''}${item.id} (${item.reason})`).join(', ')}`),
+            )
+          }
+          const warnings = Array.isArray(modelsResult.warnings) ? modelsResult.warnings : []
+          if (warnings.length > 0) {
+            children.push(
+              h('div', { className: 'dsh-usage-note', key: 'models-warnings' },
+                `${t('modelsWarnings')}: ${warnings.map((item) => `${typeof item.plan === 'string' ? `${item.plan}: ` : ''}${item.route ?? ''} (${item.reason})`).join(', ')}`),
             )
           }
         } else {

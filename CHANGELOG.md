@@ -6,10 +6,47 @@
 
 | 日期 | 版本 | 改动 | 原因 | 依据 |
 |---|---|---|---|---|
+| 2027-01-02 | 1.3.0 | 「刷新模型清单」改为一次取官方 Go 目录、复制到全部套餐：主账号保持 `opencode-go` 主路由 + `opencode-go-extra-*`；编号套餐（go-2/go-3…）4 条协议路由写入同一份完整条目；新增套餐/缺失协议路由自动补齐；冲突、未知协议、空协议组记入 `warnings`/`skipped` 不静默；响应新增 `plans/created/warnings` 并保留旧字段语义；UI 逐套餐展示；新增 13 项自动化测试与 `docs/PRD-1.3.0.md`，版本升 1.3.0 | 旧版刷新只改主账号与 zen-free，编号套餐要手工同步；老板要求用户有几个套餐就更新几个套餐的模型，并且用复制方式，不要逐套餐试探 | 老板 2027-01-02 原话「让它把这个支持进去，就是用户有几个套餐就更新几个套餐的模型，并且用复制的方式，不要每个都去试一下」及同日派活；见下方 1.3.0 条目与 [docs/PRD-1.3.0.md](docs/PRD-1.3.0.md) |
 | 2026-12-26 | docs | 新增 `README.en.md` 完整英文说明，`README.md` 顶部加双语切换并加文档变更记录；GitHub Release v1.2.2 说明、仓库简介同步中英双语（不涉及 npm 发布物） | 老板要求 GitHub 上写中英文双版说明 | 老板 2026-12-26「github上需要写中英文双版面的说明」 |
 | 2026-12-26 | 1.2.2 | 模型额度卡改用 OpenCode Console 官方用量导出（workspace 级，覆盖所有成员/agent），按账号各自计费周期（UTC 日近似）聚合；移除本地估算费用展示；修 `summarizeModelRows` 同一模型多路由的 `usedCostByModel` 覆盖 bug；新增 `consoleUsage` payload、5 分钟缓存、强制刷新与失败回退 | 本地日志只覆盖本机 DSH，漏掉同一 key 下其他 agent 的消耗，估算对不上官方额度；两账号计费周期不同（go 19 日、go-2 24 日）；旧实现用主账号周期过滤所有账号 | 老板 2026-12-26 确认「ok开工」，按推荐方案执行；实测数据见下方 1.2.2 条目与 [docs/PRD.md](docs/PRD.md) |
 | 2026-12-22 | 1.2.1 | 设置 → 用量 的后端路由迁到 DSH 宿主认证的 Connection Fetch 通道（`/api/dsh-usage/*`）；`engines.dsh >=0.2.3` | 原 `webServer.register('/dsh-usage/*')` 在旧宿主上无访问校验，市场条目需保留 HTTP 路由披露；接入宿主准入后移除披露 | 见下方 1.2.1 条目 |
 | 2026-12-17 | 1.2.0 | 新增多账号切换；刷新模型清单时把 DSH 内置目录不认识的官方模型放到独立路由，兼容 DSH 0.3 | 旧逻辑在 DSH 0.3 上被整批校验拒绝导致刷新失败；多账号能力补齐文档与发布 | 见下方 1.2.0 条目 |
+
+## 1.3.0 — 2027-01-02
+
+### 改动
+
+- **刷新模型清单支持多套餐复制**（老板 2027-01-02 需求）：
+  - 一次刷新仍只 GET 一次官方 Go 目录（`https://opencode.ai/inference/go/v1/models`，主 key 优先；无主 key 时用排序第一的编号 key），生成一份模型清单；**不逐套餐请求、不逐模型试探或调用模型**。
+  - 主账号保持原有 `opencode-go` 主路由 + `opencode-go-extra-*` 机制：内置 pi-ai 目录认识的模型写入主路由（仅 `id/name/contextWindow/maxTokens`，能力继承内置目录）；不认识的按协议分组写入插件管理的 extra 路由（完整字段）；内置目录收录后再次刷新自动迁回主路由并删除多余 extra。
+  - 编号套餐（`.credentials.yaml` 中的 `OPENCODE_GO_API_KEY_N`；按 `apiKeyEnv` 找出 profile 内该套餐的路由，不依赖路由 id 命名）按官方 `recommended_api` 分组，将同一份完整条目（`id/name/contextWindow/maxTokens/input/reasoningEfforts`）写入套餐对应的 4 条协议路由：`opencode-go-N`（Chat / `openai-completions`）、`opencode-go-N-responses`（`openai-responses`）、`opencode-go-N-anthropic`（Qwen / `anthropic-messages`）、`opencode-go-N-gemini`（`google-generative-ai`）。只替换 `models`，保留每条已有路由的 `displayName/apiKeyEnv/api/baseURL/headers` 及其它字段。
+  - 自动补齐：凭据里新增 `OPENCODE_GO_API_KEY_4` 等却没有任何对应路由时自动创建 4 条协议路由；某编号套餐缺某条协议路由且官方目录该协议有模型时自动补齐。新路由模板：`displayName = OpenCode Go N · Chat/Responses/Qwen/Gemini`、`x-opencode-session = dsh-opencode-go-N<suffix>`、`apiKeyEnv = 该套餐 ref`；`baseURL` 按 pi-ai 内置 opencode-go 约定：`openai-completions`/`openai-responses` 为 `https://opencode.ai/inference/go/openai/v1`，`anthropic-messages` 为 `https://opencode.ai/inference/go/anthropic`（**不带 `/v1`**，官方目录的 `messages.base_url` 带 `/v1`，不可照抄），`google-generative-ai` 为 `https://opencode.ai/inference/go/google/v1beta`。
+  - 不静默漏更新：需要补齐但目标路由 id 被其它路由占用时不覆盖，`warnings` 记 `route-id-in-use`、受影响模型逐个进 `skipped`（`reason: route-missing`）；协议未知的模型进 `skipped`（`protocol-unknown`）；已有路由使用不支持协议时保持不动并记 `protocol-unsupported`；整个协议分组为空时按 DSH 校验要求删除该空协议路由并记 `protocol-empty`（DSH 拒绝显式协议路由的 `models: []`）。
+  - 编号套餐完整条目按官方目录 `capabilities` 推导；只有 `off` 一档或无档位时不写 `reasoningEfforts`（DSH 0.4 的 `dsh-llm-pi-ai` 校验拒绝仅声明 `off` 的字典；自定义协议路由省略即非推理模型）。`input`/`reasoningEfforts` 每次新建独立对象，避免 Config Editor 写 YAML 时因共享引用产生大量锚点/别名。
+  - `opencode-zen-free` 逻辑（只替换 `models`）、`agent-default-model`、`auxiliary-model` 等其它配置保持不变。
+- **响应与 UI**：旧字段 `ok/added/removed/total/zenFree/extras/skipped/at` 及语义保持不变（`added/removed/total` 仍为主账号口径）；新增 `plans[]`（`id/ref/label/total/added/removed/routes/created/warnings/skipped`）、`created[]`、`warnings[]`；`skipped` 中编号套餐项带 `plan`。面板在旧摘要下追加逐套餐结果（模型数/新增/移除/补齐路由）、提示与带套餐前缀的跳过项；中英文新增 `modelsPlansNote/modelsPlanModels/modelsPlanCreated/modelsWarnings`。
+- **测试与文档**：新增 `test/refresh-models.test.mjs`（13 项，`npm test`）；`package.json` 升 `1.3.0`、加 `scripts.test` 并更新 description；新增 [docs/PRD-1.3.0.md](docs/PRD-1.3.0.md)；`README.md` / `README.en.md` / `locale/*.json` 同步更新；`engines.dsh` 仍为 `>=0.2.3`。
+
+### 为什么改
+
+- 旧版 `refreshModels` 只重写 `opencode-go`、`opencode-go-extra-*`、`opencode-zen-free`，编号套餐（go-2/go-3…）的 `models` 需要手工同步（本机 2027-01-02 21:57 曾用手工脚本同步）。老板原话：「让它把这个支持进去，就是用户有几个套餐就更新几个套餐的模型，并且用复制的方式，不要每个都去试一下」。
+- 复核 DSH 0.4.0-rc.2 的 `dsh-llm-pi-ai`（`lib/provider-row.js` 等）：`resolveRouteModels` 拒绝显式协议路由的空 `models`；`resolveModelReasoning` 拒绝仅声明 `off` 的 `reasoningEfforts`，自定义协议路由省略该字段按非推理处理。这是“条目写全字段”需规范化、以及空协议组需删除路由的依据。
+- 官方目录 `messages` 的 `base_url` 带 `/v1` 而 DSH profile 现状与内置 pi-ai 约定不带 `/v1`；自动补齐新路由时按内置约定生成，已有路由 baseURL 原样保留。
+
+### 验证
+
+- 单测：`npm test` 13/13 通过；`node --check index.js`、`node --check client.js` 通过。覆盖单套餐（旧行为）、2/3 套餐复制（同协议条目深相等且路由头保留）、新增第 4 套餐自动补齐、缺一条协议路由、id 冲突不覆盖、下架模型与空协议组、内置目录收录后 extra 迁回、主路由校验重试、无凭据/无编辑器快速失败、原子失败、幂等、**官方目录请求计数恒为 1（不随套餐数变化）且只带主 key**、账号归并（4 条路由归同一账号）、中英文文案键同步。
+- 隔离真实环境验证（临时 DSH_HOME；不动真实 profile 与本机已装插件；临时 DSH 0.4.0-rc.2，pi-ai 固定为与桌面内置一致的 1.11.0；临时凭据只追加 refs 行，随临时目录清理）：注入真实 profile 的 `llm-pi-ai` providers、`agent-default-model`、`auxiliary-model` 后启动临时实例，POST `/api/dsh-usage/refresh-models` → **HTTP 200**（约 1.6 s），`ok:true`、`total: 32`、`added: []`、`removed: []`（本机三套餐已于 21:57 手工同步到同一目录，故幂等零变更）、`zenFree: 11`；`extras` 两路：`opencode-go-extra-openai-completions → [kimi-k3.2-flash]`、`opencode-go-extra-openai-responses → [subq-savant-1.4, subq-savant-1.5]`；`plans` 含 `go-2`、`go-3` 各 `total: 32`、路由 `19/6/6/1`（Chat 19 / Responses 6 / Qwen 6 / Gemini 1）；`warnings/created/skipped` 为空。
+- 25/25 项检查通过：主路由恰好 29 个内置目录认识的官方模型（4 字段）且 extra 3 个，合计官方 chat 32；go-2/go-3 四协议条目与官方目录 `recommended_api` 推导的完整条目逐项一致、两套餐同协议 `models` 深相等；所有既有路由的非 models 字段保留；`agent-default-model`（opencode-go-3 / deepseek-v4.1-flash / reasoningEffort max）与 `auxiliary-model`（opencode-go-2 / deepseek-v4.1-flash / high）条目与刷新前完全一致，且刷新后的模型条目仍支持 max/high；`opencode-zen-free` 非 models 字段保留；刷新后 profile 无 YAML 锚点/别名；刷新后 `/api/dsh-usage/state` 仍返回 go/go-2/go-3 三账号且路由归并正常；刷新后 `--dump-config` 正常组合。
+- 说明 1：另一个首次试跑使用 npx 当日解析到的 pi-ai 1.12.0（比桌面内置 1.11.0 新，已认识全部 32 个官方模型），刷新按既有规则把 3 个 extra 模型迁回主路由并清理 extra（`total: 32, extras: []`）——这是“内置目录收录后自动迁回”的既有设计，不是故障；桌面 DSH 0.4.0-rc.2 内置 pi-ai 1.11.0（app.asar 实测认识 29/32）下保持主路由 29 + extra 3。
+- 说明 2：首次对编号套餐刷新会按官方 `capabilities` 规范化已有模型的 `reasoningEfforts`（例如 deepseek-v4.1-flash 去掉 `off`、claude-haiku-5-5 补齐档位、qwen3.8-max 新增档位）；默认/辅助模型档位验证仍有效。
+- 真实 profile 与 `D:\DSH Workspace\.tmp\go3-setup` 全程未修改；临时测试目录、临时凭据副本、临时 tarball 与临时包检查目录均已清理；未重启正在运行的 DSH。
+
+### 兼容性
+
+- 单套餐行为与旧版一致；旧响应字段全部保留，新增字段为增量；旧 UI 不读新字段也能工作（本版已更新 UI）。
+- 仍只用 Node 内置能力、无新增依赖；不改变凭据结构、不在日志/payload 输出 key、不增加官方请求次数。
+- 本机插件仍为已发布的 1.2.2，本轮未升级真实 profile；待 npm 发布并获老板批准后按 `plugin_manager` 升级（需要重启时另行请示）。
 
 ## 1.2.2 — 2026-12-26
 
