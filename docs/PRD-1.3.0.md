@@ -202,5 +202,20 @@
 ### 7.5 发布状态
 
 - **GitHub**：功能/文档提交 `f1f4f0c`（`feat: 1.3.0 — refresh model list for every plan by copying one catalog`）已推送 `main`；tag `v1.3.0` → `f1f4f0c`；GitHub Release id `507741466`（<https://github.com/tanson515/dsh-usage/releases/tag/v1.3.0>）已创建，中英双语说明（源文件 `D:\DSH Workspace\release-notes\dsh-go-quota-v1.3.0.md`）。
-- **npm（等待老板 2FA 批准）**：`npm stage publish --registry https://registry.npmjs.org`（npm 11.21.3；本机默认 registry 是 npmmirror，认证 token 位于 user config 的 npmjs scope）已 staged：id `c83136ec-414d-4ce3-92ab-b619ebe5fcdc`，tag `latest`，shasum `bbebdaf1c374909bf3ffee8ccc2d7f2c50c9a144`，已与 `npm pack --dry-run` 的 shasum 一致；截至记录时状态 `validating`，npm `latest` 仍为 `1.2.2`。**在老板批准前不执行 approve、不宣称已发布**。
-- **待老板批准后**：① 核验 npm `dsh-go-quota@1.3.0` 包内容与 staged 一致（shasum、index.js/README/CHANGELOG）；② 更新 awesome-dsh-plugin 的 `data/plugins/tanson515__dsh-usage.yml` en/zh 条目说明（多套餐复制刷新）并提交 PR、跟进检查与合并；③ 用 `plugin_manager` 流程升级本机 profile（若 `restart-required` 先请示老板，不擅自重启）；④ 升级后在真实 profile 保存备份并点一次「刷新模型清单」做最终验收（核对 main 29 + extra 3、go2/go3 19/6/6/1、默认模型配置不变）。
+- **npm 已发布（2027-01-02 23:11:59 +08）**：`npm stage publish --registry https://registry.npmjs.org`（npm 11.21.3；本机默认 registry 是 npmmirror，认证 token 位于 user config 的 npmjs scope）staged id `c83136ec-414d-4ce3-92ab-b619ebe5fcdc`；老板回复「过了」批准后已发布：`npm view dsh-go-quota dist-tags` → `{ latest: '1.3.0' }`，发布时刻 `2027-01-02T15:11:59.480Z`（23:11:59 +08），shasum `bbebdaf1c374909bf3ffee8ccc2d7f2c50c9a144`、gitHead `f1f4f0c1786b04f3e4620d7166ae28d06b38bd64`，与 staged 及 `npm pack --dry-run` 一致；`npm stage list dsh-go-quota` 已无 staged 项。从 registry 下载 `dsh-go-quota-1.3.0.tgz`（55291 bytes）校验：sha1 与 staged 一致，解包 11 个条目（CHANGELOG.md、LICENSE、README.en.md、README.md、client.js、cordis.patch.yml、icon.svg、index.js、locale/、package.json），`index.js`/`client.js`/`README.md`/`README.en.md`/`CHANGELOG.md`/`locale/zh.json`/`locale/en.json`/`package.json`/`cordis.patch.yml`/`icon.svg`/`LICENSE` 的 SHA-256 逐个与仓库一致。
+- **插件商城**：仓库 `awesome-dsh-plugin/awesome-dsh-plugin` 的 fork 分支 `tanson515:update-dsh-usage-1.3.0`（commit `a16e113`，基于 upstream main `0584553`）只改 `data/plugins/tanson515__dsh-usage.yml` 的 `description.en` / `description.zh`（多套餐复制刷新、自动补齐、保留旧功能说明）；PR **#29154** 已创建（<https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/29154>）。截至记录时 `Submission gate` 与 `check` 均 `success`，`mergeable=true` / `mergeable_state=clean`，PR 仍 open 等待维护者合并；合并后商城 `plugins.json` 与详情页描述才会更新（版本徽章缓存属市场侧刷新延迟）。
+- **本机升级（完成）**：备份到 `D:\DSH Workspace\backup-dsh-go-quota-1.3.0-20270102`（`package.json`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`、`cordis.patch.yml`、`node_modules/.modules.yaml`、旧 package.json、刷新前 providers/defaults 快照与验收截图）；`plugin_manager remove_bundle dsh-go-quota` → `application: applied`；`install_bundle dsh-go-quota@1.3.0` → `application: applied`（热加载，**未重启 DSH**，无 warnings）；profile 依赖与安装目录均为 `1.3.0`，`index.js`/`client.js`/`README.md`/`CHANGELOG.md` 的 SHA-256 与仓库一致；Client Slots `settings.section` 的 `dsh-usage`（order 90）active。
+
+### 7.6 真实桌面 profile 验收（2027-01-02 23:20）
+
+- 在真实 DSH 窗口（`DeepSeek Harness`）点 设置 → 用量 → **「刷新模型清单」**：面板「刷新中…」结束后显示：
+  - `模型清单已更新: 新增 +0, 移除 -0, 32`
+  - `已按同一份官方目录同步各套餐: OpenCode Go 2 (模型 32, 新增 +0, 移除 -0); OpenCode Go 3 (模型 32, 新增 +0, 移除 -0)`
+  - `不在当前 DSH 内置目录中的新模型已放入独立路由: OpenCode Go · extra (Chat Completions) → kimi-k3.2-flash; OpenCode Go · extra (Responses) → subq-savant-1.4, subq-savant-1.5`
+  - 随后「刷新」完成，用量面板正常加载；已关闭设置弹窗恢复原窗口。截图存于 `D:\DSH Workspace\backup-dsh-go-quota-1.3.0-20270102\usage-refresh-result.png`。
+- 刷新后读取真实 `cordis.patch.yml`（rewritten，无 YAML 锚点，头部注释与 dsh-ops 注释块保留）核对：
+  - 主路由 `opencode-go` 29 条（仅 `id/name/contextWindow/maxTokens`）与 extras 3 条（completions：`kimi-k3.2-flash`；responses：`subq-savant-1.4`、`subq-savant-1.5`）合计 32；主路由与 extras 条目与刷新前完全一致；
+  - go-2 / go-3 各 19/6/6/1，同协议条目深相等，且逐项等于官方目录按 `recommended_api` 推导的完整条目；全部非 models 字段（`displayName/apiKeyEnv/api/baseURL/headers`）保留；
+  - 编号套餐已存在模型的唯一变化字段是 `reasoningEfforts`（按官方 `capabilities` 规范化，17 个模型，两个套餐一致）；`opencode-zen-free` 的 models 由 8 变为 11（既有 Zen 免费模型刷新逻辑），非 models 字段保留；
+  - `agent-default-model` 与 `auxiliary-model` 刷新前后完全一致：前者为 `provider: opencode-go-3, model: deepseek-v4.1-flash`，`reasoningEffort: high`（23:17 备份快照时已是 `high`；今日早些时候该配置为 `max`，非本次刷新所改）；后者为 `provider: opencode-go-2, model: deepseek-v4.1-flash, reasoningEffort: high`；两者刷新后均在模型条目中仍受支持；
+  - 所有 19 个非 `llm-pi-ai` 顶层条目（`agent-default-model`、`auxiliary-model`、`dsh-ops`、`mnemon` 等）刷新前后完全一致；真实 profile 大小 32630 bytes。

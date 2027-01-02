@@ -42,11 +42,20 @@
 - 说明 2：首次对编号套餐刷新会按官方 `capabilities` 规范化已有模型的 `reasoningEfforts`（例如 deepseek-v4.1-flash 去掉 `off`、claude-haiku-5-5 补齐档位、qwen3.8-max 新增档位）；默认/辅助模型档位验证仍有效。
 - 真实 profile 与 `D:\DSH Workspace\.tmp\go3-setup` 全程未修改；临时测试目录、临时凭据副本、临时 tarball 与临时包检查目录均已清理；未重启正在运行的 DSH。
 
+### 发布与真实 profile 验收（2027-01-02 23:20）
+
+- **npm 已发布**：老板回复「过了」批准 staged 后，`npm view dsh-go-quota dist-tags` → `{ latest: '1.3.0' }`（发布时刻 2027-01-02T15:11:59.480Z / 23:11:59 +08），shasum `bbebdaf1c374909bf3ffee8ccc2d7f2c50c9a144`、gitHead `f1f4f0c1786b04f3e4620d7166ae28d06b38bd64`；registry 下载的 tarball（55291 bytes）sha1 一致，解包 11 个条目，`index.js`/`client.js`/`README.md`/`README.en.md`/`CHANGELOG.md`/`locale/*.json`/`package.json`/`cordis.patch.yml`/`icon.svg`/`LICENSE` 的 SHA-256 逐个与仓库一致；`npm stage list` 已无 staged 项。
+- **GitHub**：main `f1f4f0c` + docs `87c4828`；tag `v1.3.0` → `f1f4f0c`；Release id `507741466` 双语。
+- **插件商城**：PR `#29154`（fork 分支 `tanson515:update-dsh-usage-1.3.0`，commit `a16e113`，基于 upstream main `0584553`）只改 `data/plugins/tanson515__dsh-usage.yml` 的 en/zh 描述；`Submission gate` 与 `check` 均 success、`mergeable=true/clean`；记录时 open 等维护者合并。
+- **本机升级**：备份到 `D:\DSH Workspace\backup-dsh-go-quota-1.3.0-20270102`；`plugin_manager remove_bundle dsh-go-quota`（applied）→ `install_bundle dsh-go-quota@1.3.0`（applied，热加载，**未重启 DSH**）；profile 与安装目录 1.3.0，`index.js`/`client.js`/`README.md`/`CHANGELOG.md` 与仓库 SHA-256 一致；Client Slots `settings.section` 中 `dsh-usage`（order 90）active。
+- **真实桌面 profile 验收（23:20）**：在真实 DSH 窗口 设置 → 用量 → 点击「刷新模型清单」；面板显示「模型清单已更新: 新增 +0, 移除 -0, 32」「已按同一份官方目录同步各套餐: OpenCode Go 2 (模型 32, 新增 +0, 移除 -0); OpenCode Go 3 (模型 32, 新增 +0, 移除 -0)」以及 extras 两路提示；已关闭设置恢复窗口。截图存于备份目录 `usage-refresh-result.png`。
+- 刷新后真实 `cordis.patch.yml` 复核：主路由 29 条（仅 4 字段）+ extras 3 条（`kimi-k3.2-flash`、`subq-savant-1.4`、`subq-savant-1.5`）= 32；go-2 / go-3 各 19/6/6/1、同协议深相等且逐项等于官方目录推导条目；go-2/go-3 的 `displayName/apiKeyEnv/api/baseURL/headers` 等非 models 字段全部保留；已有编号套餐模型的唯一变化字段是 `reasoningEfforts`（官方规范化，17 个模型，两套餐一致）；`opencode-zen-free` models 8→11（既有逻辑），非 models 字段保留；`agent-default-model`（opencode-go-3 / deepseek-v4.1-flash，快照时 `reasoningEffort: high`，当日早些时候曾读到 max，该调整不是本次刷新造成）与 `auxiliary-model`（opencode-go-2 / deepseek-v4.1-flash / high）刷新前后完全一致且档位仍受支持；全部 19 个非 `llm-pi-ai` 顶层条目不变；profile 头部注释与 dsh-ops 注释块保留、无 YAML 锚点。
+
 ### 兼容性
 
 - 单套餐行为与旧版一致；旧响应字段全部保留，新增字段为增量；旧 UI 不读新字段也能工作（本版已更新 UI）。
 - 仍只用 Node 内置能力、无新增依赖；不改变凭据结构、不在日志/payload 输出 key、不增加官方请求次数。
-- 本机插件仍为已发布的 1.2.2，本轮未升级真实 profile；待 npm 发布并获老板批准后按 `plugin_manager` 升级（需要重启时另行请示）。
+- 本机已升级为 1.3.0 并完成真实 profile 刷新验收（见上）。
 
 ## 1.2.2 — 2026-12-26
 
