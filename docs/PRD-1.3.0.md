@@ -201,4 +201,6 @@
 
 ### 7.5 发布状态
 
-（发版完成后在此补记）
+- **GitHub**：功能/文档提交 `f1f4f0c`（`feat: 1.3.0 — refresh model list for every plan by copying one catalog`）已推送 `main`；tag `v1.3.0` → `f1f4f0c`；GitHub Release id `507741466`（<https://github.com/tanson515/dsh-usage/releases/tag/v1.3.0>）已创建，中英双语说明（源文件 `D:\DSH Workspace\release-notes\dsh-go-quota-v1.3.0.md`）。
+- **npm（等待老板 2FA 批准）**：`npm stage publish --registry https://registry.npmjs.org`（npm 11.21.3；本机默认 registry 是 npmmirror，认证 token 位于 user config 的 npmjs scope）已 staged：id `c83136ec-414d-4ce3-92ab-b619ebe5fcdc`，tag `latest`，shasum `bbebdaf1c374909bf3ffee8ccc2d7f2c50c9a144`，已与 `npm pack --dry-run` 的 shasum 一致；截至记录时状态 `validating`，npm `latest` 仍为 `1.2.2`。**在老板批准前不执行 approve、不宣称已发布**。
+- **待老板批准后**：① 核验 npm `dsh-go-quota@1.3.0` 包内容与 staged 一致（shasum、index.js/README/CHANGELOG）；② 更新 awesome-dsh-plugin 的 `data/plugins/tanson515__dsh-usage.yml` en/zh 条目说明（多套餐复制刷新）并提交 PR、跟进检查与合并；③ 用 `plugin_manager` 流程升级本机 profile（若 `restart-required` 先请示老板，不擅自重启）；④ 升级后在真实 profile 保存备份并点一次「刷新模型清单」做最终验收（核对 main 29 + extra 3、go2/go3 19/6/6/1、默认模型配置不变）。
